@@ -35,6 +35,9 @@ bot.startBot({
   minBet: process.env.MIN_BET,
   webPort,
   webUrl: process.env.WEB_URL || cfg.webUrl,
+  // Enable only if "Server Members Intent" is ON in the Discord Developer Portal,
+  // otherwise the bot fails to start with "disallowed intents".
+  privilegedIntents: (process.env.PRIVILEGED_INTENTS || cfg.privilegedIntents) === 'true' || cfg.privilegedIntents === true,
 }).then(() => {
   web.start({ port: webPort })
   console.log('\n✅ Bot online. Slash commands registering…')
