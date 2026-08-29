@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FunBot Casino</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div class="bg-orbs"><span></span><span></span><span></span></div>
+
+<!-- LOGIN -->
+<div id="login" class="screen center">
+  <div class="login-card">
+    <div class="logo">🎰</div>
+    <h1>FunBot <span class="grad">Casino</span></h1>
+    <p class="muted">Run <code>/weblogin</code> in Discord to get a code, then enter it below.</p>
+    <input id="code" maxlength="5" placeholder="CODE" autocomplete="off" />
+    <button id="login-btn" class="btn primary big">Enter Casino</button>
+    <div id="login-err" class="err"></div>
+  </div>
+</div>
+
+<!-- APP -->
+<div id="app" class="hidden">
+  <header class="bar">
+    <div class="brand" id="home-brand"><span>🎰</span> FunBot <span class="grad">Casino</span></div>
+    <div class="right">
+      <div class="balance">🪙 <b id="bal">0</b></div>
+      <button id="logout" class="btn ghost small">Logout</button>
+    </div>
+  </header>
+
+  <!-- LOBBY -->
+  <section id="lobby" class="view active">
+    <h2 class="ttl">Choose a game</h2>
+    <div class="games" id="games"></div>
+  </section>
+
+  <!-- ROULETTE -->
+  <section id="roulette" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🎡 Roulette</h2>
+    <div class="stage"><div class="roulette-wrap"><canvas id="wheel" width="380" height="380"></canvas></div></div>
+    <div id="rl-result" class="result"></div>
+    <div class="panel">
+      <div class="amount-row" data-amt-for="rl"></div>
+      <div class="bet-row" id="rl-bets"></div>
+      <div class="inline"><input id="rl-number" type="number" min="0" max="36" placeholder="# 0-36" /><button class="btn" data-bet="number">Number 36×</button></div>
+    </div>
+  </section>
+
+  <!-- SLOTS -->
+  <section id="slots" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🎰 Slots</h2>
+    <div class="stage"><div class="slots-machine">
+      <div class="reel" id="reel0"><div class="strip"></div><div class="reel-fade"></div></div>
+      <div class="reel" id="reel1"><div class="strip"></div><div class="reel-fade"></div></div>
+      <div class="reel" id="reel2"><div class="strip"></div><div class="reel-fade"></div></div>
+      <div class="payline"></div>
+    </div></div>
+    <div id="sl-result" class="result"></div>
+    <div class="panel"><div class="amount-row" data-amt-for="sl"></div><button id="sl-spin" class="btn primary big">Spin 🎰</button></div>
+  </section>
+
+  <!-- CRASH -->
+  <section id="crash" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🚀 Crash</h2>
+    <div class="stage"><div class="crash-wrap"><canvas id="crashCanvas" width="620" height="300"></canvas><div id="crash-mult" class="crash-mult">1.00×</div><div id="crash-rocket" class="rocket">🚀</div></div></div>
+    <div id="cr-result" class="result"></div>
+    <div class="panel"><div class="amount-row" data-amt-for="cr"></div><div class="bet-row" id="cr-targets"></div><button id="cr-play" class="btn primary big">Launch 🚀</button></div>
+  </section>
+
+  <!-- BLACKJACK -->
+  <section id="blackjack" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🃏 Blackjack</h2>
+    <div class="stage"><div class="bj-table">
+      <div class="bj-side"><div class="bj-label">Dealer <span id="bj-dv"></span></div><div id="bj-dealer" class="cards"></div></div>
+      <div class="bj-side"><div class="bj-label">You <span id="bj-pv"></span></div><div id="bj-player" class="cards"></div></div>
+    </div></div>
+    <div id="bj-result" class="result"></div>
+    <div class="panel">
+      <div id="bj-bet-controls"><div class="amount-row" data-amt-for="bj"></div><button id="bj-deal" class="btn primary big">Deal 🃏</button></div>
+      <div id="bj-actions" class="hidden"><button id="bj-hit" class="btn primary">Hit</button><button id="bj-stand" class="btn">Stand</button></div>
+    </div>
+  </section>
+
+  <!-- COINFLIP -->
+  <section id="coinflip" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🪙 Coinflip</h2>
+    <div class="stage"><div class="coin" id="coin"><div class="coin-face heads">H</div><div class="coin-face tails">T</div></div></div>
+    <div id="cf-result" class="result"></div>
+    <div class="panel"><div class="amount-row" data-amt-for="cf"></div><div class="bet-row"><button class="btn" data-cf="heads">Heads</button><button class="btn" data-cf="tails">Tails</button></div></div>
+  </section>
+
+  <!-- DICE -->
+  <section id="dice" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🎲 Dice</h2>
+    <div class="stage"><div class="die" id="die">⚀</div></div>
+    <div id="dc-result" class="result"></div>
+    <div class="panel"><div class="amount-row" data-amt-for="dc"></div><div class="bet-row" id="dc-bets"></div></div>
+  </section>
+
+  <!-- CUPS -->
+  <section id="cups" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🥤 Cups</h2>
+    <div class="stage"><div class="cups-stage" id="cups-stage"><div class="cup" data-cup="0">🥤</div><div class="cup" data-cup="1">🥤</div><div class="cup" data-cup="2">🥤</div></div></div>
+    <div id="cp-result" class="result">Pick an amount, then choose a cup.</div>
+    <div class="panel"><div class="amount-row" data-amt-for="cp"></div></div>
+  </section>
+
+  <!-- DOSTIHY -->
+  <section id="dostihy" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🏇 Dostihy</h2>
+    <div class="stage"><div class="track" id="track"></div></div>
+    <div id="dt-result" class="result"></div>
+    <div class="panel"><div class="amount-row" data-amt-for="dt"></div><div class="bet-row" id="dt-bets"></div></div>
+  </section>
+
+  <!-- HIGHER / LOWER -->
+  <section id="higherlower" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🔼 Higher / Lower</h2>
+    <div class="stage"><div class="hl-cards"><div class="pcard big" id="hl-a">?</div><div class="pcard big back" id="hl-b">🂠</div></div></div>
+    <div id="hl-result" class="result"></div>
+    <div class="panel"><div class="amount-row" data-amt-for="hl"></div><div class="bet-row"><button class="btn" data-hl="higher">🔼 Higher</button><button class="btn" data-hl="lower">🔽 Lower</button></div></div>
+  </section>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

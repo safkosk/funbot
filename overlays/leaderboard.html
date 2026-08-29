@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Leaderboard Overlay</title>
+<style>
+  html,body{margin:0;background:transparent;font-family:'Segoe UI',system-ui,sans-serif;color:#fff}
+  .box{width:340px;padding:16px 18px;border-radius:16px;background:rgba(13,17,23,.82);
+    border:1px solid rgba(0,229,160,.35);box-shadow:0 8px 30px rgba(0,0,0,.4)}
+  h1{margin:0 0 12px;font-size:18px;display:flex;align-items:center;gap:8px}
+  .row{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+  .row:last-child{border:none}
+  .rank{width:26px;font-weight:800;color:#00e5a0;text-align:center}
+  .name{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pts{color:#ffcc4d;font-weight:800}
+  .row.top1 .rank{color:#ffd700}.row.top2 .rank{color:#c0c0c0}.row.top3 .rank{color:#cd7f32}
+</style></head>
+<body>
+  <div class="box"><h1>🏆 Leaderboard</h1><div id="list"></div></div>
+<script>
+  async function tick(){
+    try{
+      const data = await (await fetch('/api/leaderboard?n=10')).json()
+      document.getElementById('list').innerHTML = data.map((r,i)=>
+        `<div class="row top${i+1}"><div class="rank">${['🥇','🥈','🥉'][i]||('#'+(i+1))}</div>
+         <div class="name">${escapeHtml(r.name)}</div>
+         <div class="pts">${r.points.toLocaleString()}</div></div>`).join('') || '<div class="row">No data yet</div>'
+    }catch(e){}
+  }
+  function escapeHtml(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+  tick(); setInterval(tick, 3000)
+</script>
+</body></html>

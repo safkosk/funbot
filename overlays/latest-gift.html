@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Latest Gifter Overlay</title>
+<style>
+  html,body{margin:0;background:transparent;font-family:'Segoe UI',system-ui,sans-serif;color:#fff}
+  .card{width:360px;padding:18px 20px;border-radius:18px;background:rgba(13,17,23,.85);
+    border:1px solid rgba(255,204,77,.5);box-shadow:0 8px 30px rgba(0,0,0,.45);
+    transition:transform .3s, opacity .3s; opacity:.9}
+  .card.pulse{transform:scale(1.05);opacity:1;border-color:#ffcc4d}
+  .top{font-size:13px;color:#ffcc4d;letter-spacing:.08em;text-transform:uppercase;font-weight:700}
+  .who{font-size:24px;font-weight:800;margin:6px 0}
+  .gift{font-size:16px}
+  .pts{margin-top:8px;font-size:20px;font-weight:800;color:#00e5a0}
+</style></head>
+<body>
+  <div class="card" id="card">
+    <div class="top">🎁 Latest Gifter</div>
+    <div class="who" id="who">—</div>
+    <div class="gift" id="gift">Waiting for gifts…</div>
+    <div class="pts" id="pts"></div>
+  </div>
+<script>
+  function show(g){
+    if(!g||!g.user) return
+    document.getElementById('who').textContent = g.user
+    document.getElementById('gift').textContent = `${g.count}× ${g.gift} (${g.coins} coins)`
+    document.getElementById('pts').textContent = `+${g.points} points`
+    const c = document.getElementById('card'); c.classList.add('pulse'); setTimeout(()=>c.classList.remove('pulse'),600)
+  }
+  fetch('/api/latest-gift').then(r=>r.json()).then(show).catch(()=>{})
+  const es = new EventSource('/events')
+  es.addEventListener('gift', e => show(JSON.parse(e.data)))
+</script>
+</body></html>

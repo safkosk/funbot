@@ -1,0 +1,11 @@
+# Railway/Nixpacks build config.
+# The repo contains an Electron app (devDependencies) we do NOT want on the server,
+# and its "build" script is for Windows. Install runtime deps only and skip build.
+[phases.install]
+cmds = ["npm install --omit=dev --no-audit --no-fund"]
+
+[phases.build]
+cmds = ["echo 'no build step needed'"]
+
+[start]
+cmd = "node discord-bot.js"

@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Recent Winners Overlay</title>
+<style>
+  html,body{margin:0;background:transparent;font-family:'Segoe UI',system-ui,sans-serif;color:#fff}
+  .box{width:340px;padding:16px 18px;border-radius:16px;background:rgba(13,17,23,.82);
+    border:1px solid rgba(124,92,255,.4);box-shadow:0 8px 30px rgba(0,0,0,.4)}
+  h1{margin:0 0 10px;font-size:18px}
+  .w{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.07);animation:in .3s ease}
+  .w:last-child{border:none}
+  @keyframes in{from{transform:translateX(-10px);opacity:0}to{transform:none;opacity:1}}
+  .g{font-weight:700}.n{color:#2ecc71;font-weight:800;margin-left:auto}
+  .who{font-weight:600}
+</style></head>
+<body>
+  <div class="box"><h1>🎉 Recent Winners</h1><div id="list"><div class="w">No wins yet…</div></div></div>
+<script>
+  const list = document.getElementById('list')
+  function add(w){
+    if(list.firstChild && list.firstChild.textContent.includes('No wins')) list.innerHTML=''
+    const div=document.createElement('div'); div.className='w'
+    div.innerHTML=`<span class="who">${escapeHtml(w.user)}</span><span class="g">· ${escapeHtml(w.game)}</span><span class="n">+${w.net.toLocaleString()}</span>`
+    list.prepend(div); while(list.children.length>8) list.lastChild.remove()
+  }
+  function escapeHtml(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+  fetch('/api/winners').then(r=>r.json()).then(a=>a.slice().reverse().forEach(add)).catch(()=>{})
+  const es=new EventSource('/events'); es.addEventListener('winner',e=>add(JSON.parse(e.data)))
+</script>
+</body></html>

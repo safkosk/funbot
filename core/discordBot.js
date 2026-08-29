@@ -1,0 +1,592 @@
+// discordBot.js — Discord side of FunBot, driven by the Electron app (or standalone).
+// Exports startBot(cfg) / stopBot(). Emits 'winner' and 'points' on the shared bus.
+const {
+  Client, GatewayIntentBits, Partials, REST, Routes,
+  SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle,
+} = require('discord.js')
+const store = require('./store')
+const games = require('./games')
+const bus = require('./bus')
+const webAuth = require('../web/auth')
+
+let client = null
+let CFG = {}
+const dailyCooldown = new Map()
+const xpCooldown = new Map()
+
+const C = () => ({
+  currency: CFG.currencyName || 'points',
+  cur: CFG.currencyEmoji || '🪙',
+  daily: Number(CFG.dailyAmount ?? 100),
+  minBet: Number(CFG.minBet ?? 1),
+  color: 0x00e5a0,
+})
+const fmt = n => `${C().cur} **${Number(n).toLocaleString()}** ${C().currency}`
+const embed = (title, desc, color = 0x00e5a0) =>
+  new EmbedBuilder().setColor(color).setTitle(title).setDescription(desc).setTimestamp()
+
+function readBet(raw, balance) {
+  if (typeof raw === 'string' && raw.toLowerCase() === 'all') return balance
+  const n = Math.floor(Number(raw))
+  return Number.isFinite(n) ? n : null
+}
+function betError(uid, amount) {
+  const { currency, minBet } = C()
+  if (amount === null || isNaN(amount)) return 'Enter a valid amount (a number or "all").'
+  if (amount < minBet) return `Minimum bet is ${minBet}.`
+  if (store.getBalance(uid) < amount) return `Not enough ${currency}. You have ${store.getBalance(uid)}.`
+  return null
+}
+function progressBar(cur, max, len = 14) {
+  const filled = Math.max(0, Math.min(len, Math.round((cur / max) * len)))
+  return `\`${'█'.repeat(filled)}${'░'.repeat(len - filled)}\``
+}
+function announceWin(user, game, net, balance) {
+  bus.emit('winner', { user, game, net, balance, ts: Date.now() })
+}
+
+// ── Blackjack state + helpers ──
+const bjGames = new Map() // uid -> { uid, amount, player[], dealer[] }
+function bjButtons(disabled = false) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('bj_hit').setLabel('Hit').setEmoji('🃏').setStyle(ButtonStyle.Primary).setDisabled(disabled),
+    new ButtonBuilder().setCustomId('bj_stand').setLabel('Stand').setEmoji('✋').setStyle(ButtonStyle.Secondary).setDisabled(disabled),
+  )
+}
+function bjEmbed(g, reveal, footer, color = 0x00e5a0) {
+  const pv = games.handValue(g.player)
+  const dealerCards = reveal ? `${games.handStr(g.dealer)}  (**${games.handValue(g.dealer)}**)` : `${games.cardLabel(g.dealer[0])}  ❓`
+  return new EmbedBuilder().setColor(color).setTitle('🃏 Blackjack')
+    .addFields(
+      { name: 'Your hand', value: `${games.handStr(g.player)}  (**${pv}**)`, inline: false },
+      { name: 'Dealer', value: dealerCards, inline: false },
+    )
+    .setDescription(`Bet: ${fmt(g.amount)}`)
+    .setFooter({ text: footer }).setTimestamp()
+}
+async function handleBlackjackButton(i) {
+  const g = bjGames.get(i.user.id)
+  if (!g) return i.reply({ content: 'This game has ended. Start a new one with /blackjack.', ephemeral: true })
+  if (i.customId === 'bj_hit') {
+    g.player.push(games.drawCard())
+    if (games.handValue(g.player) > 21) {
+      bjGames.delete(i.user.id)
+      return i.update({ embeds: [bjEmbed(g, true, `💥 Bust! Lost ${fmt(g.amount)}\nBalance: ${fmt(store.getBalance(i.user.id))}`, 0xe74c3c)], components: [againRow('blackjack', i.user.id)] })
+    }
+    return i.update({ embeds: [bjEmbed(g, false, 'Hit or Stand?')], components: [bjButtons()] })
+  }
+  // stand -> dealer plays
+  while (games.handValue(g.dealer) < 17) g.dealer.push(games.drawCard())
+  const pv = games.handValue(g.player), dv = games.handValue(g.dealer)
+  bjGames.delete(i.user.id)
+  let footer, color, net = -g.amount
+  if (dv > 21 || pv > dv) { const win = g.amount * 2; store.addPoints(i.user.id, win); net = win - g.amount; announceWin(i.user.username, 'Blackjack', net, store.getBalance(i.user.id)); footer = `🎉 You win! +${fmt(net)}`; color = 0x2ecc71 }
+  else if (pv === dv) { store.addPoints(i.user.id, g.amount); net = 0; footer = `🤝 Push — bet returned`; color = 0xf0a020 }
+  else { footer = `💥 Dealer wins — lost ${fmt(g.amount)}`; color = 0xe74c3c }
+  return i.update({ embeds: [bjEmbed(g, true, `${footer}\nBalance: ${fmt(store.getBalance(i.user.id))}`, color)], components: [againRow('blackjack', i.user.id)] })
+}
+
+function buildCommands() {
+  const { currency } = C()
+  return [
+    new SlashCommandBuilder().setName('balance').setDescription(`Check your ${currency}`)
+      .addUserOption(o => o.setName('user').setDescription('Whose balance')),
+    new SlashCommandBuilder().setName('daily').setDescription(`Claim your daily ${currency}`),
+    new SlashCommandBuilder().setName('give').setDescription(`Give ${currency} to a user`)
+      .addUserOption(o => o.setName('user').setDescription('Recipient').setRequired(true))
+      .addIntegerOption(o => o.setName('amount').setDescription('How much').setRequired(true).setMinValue(1)),
+    new SlashCommandBuilder().setName('leaderboard').setDescription(`Top ${currency} holders`),
+    new SlashCommandBuilder().setName('roulette').setDescription('Spin the roulette wheel — pick amount & bet with buttons')
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all" (or use buttons)'))
+      .addStringOption(o => o.setName('bet').setDescription('Optional: bet directly (else use buttons)')
+        .addChoices(
+          { name: 'Red (2x)', value: 'red' }, { name: 'Black (2x)', value: 'black' },
+          { name: 'Green/0 (14x)', value: 'green' }, { name: 'Even (2x)', value: 'even' },
+          { name: 'Odd (2x)', value: 'odd' }, { name: 'Low 1-18 (2x)', value: 'low' },
+          { name: 'High 19-36 (2x)', value: 'high' }, { name: 'Single number (36x)', value: 'number' }))
+      .addIntegerOption(o => o.setName('number').setDescription('Single number (0-36)').setMinValue(0).setMaxValue(36)),
+    new SlashCommandBuilder().setName('coinflip').setDescription('Flip a coin, double or nothing')
+      .addStringOption(o => o.setName('side').setDescription('heads or tails').setRequired(true)
+        .addChoices({ name: 'Heads', value: 'heads' }, { name: 'Tails', value: 'tails' }))
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all"').setRequired(true)),
+    new SlashCommandBuilder().setName('dice').setDescription('Guess the roll (1-6), win 6x')
+      .addIntegerOption(o => o.setName('guess').setDescription('1-6').setRequired(true).setMinValue(1).setMaxValue(6))
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all"').setRequired(true)),
+    new SlashCommandBuilder().setName('slots').setDescription('Spin the slot machine — pick amount with buttons')
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all" (or use buttons)')),
+    new SlashCommandBuilder().setName('casino').setDescription('🎰 Open the casino — pick any game with buttons'),
+    new SlashCommandBuilder().setName('weblogin').setDescription('Get a code to play in the animated web casino'),
+    new SlashCommandBuilder().setName('blackjack').setDescription('Play blackjack vs the dealer (Hit/Stand)')
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all" (or use buttons)')),
+    new SlashCommandBuilder().setName('crash').setDescription('Crash — cash out before it crashes')
+      .addNumberOption(o => o.setName('target').setDescription('Auto cash-out multiplier, e.g. 2.0').setRequired(true).setMinValue(1.01).setMaxValue(100))
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all"').setRequired(true)),
+    new SlashCommandBuilder().setName('cups').setDescription('Find the ball under one of 3 cups (3x)')
+      .addIntegerOption(o => o.setName('cup').setDescription('Cup 1, 2 or 3').setRequired(true).setMinValue(1).setMaxValue(3))
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all"').setRequired(true)),
+    new SlashCommandBuilder().setName('dostihy').setDescription('Horse race — bet on a horse (≈4x)')
+      .addIntegerOption(o => o.setName('horse').setDescription('Horse 1-4 (Red/Blue/Green/Yellow)').setRequired(true).setMinValue(1).setMaxValue(4))
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all"').setRequired(true)),
+    new SlashCommandBuilder().setName('higherlower').setDescription('Will the next card be higher or lower? (2x)')
+      .addStringOption(o => o.setName('guess').setDescription('higher or lower').setRequired(true)
+        .addChoices({ name: 'Higher', value: 'higher' }, { name: 'Lower', value: 'lower' }))
+      .addStringOption(o => o.setName('amount').setDescription('Amount, or "all"').setRequired(true)),
+    new SlashCommandBuilder().setName('link').setDescription('Link your TikTok to claim live points'),
+    new SlashCommandBuilder().setName('unlink').setDescription('Unlink your TikTok account'),
+    new SlashCommandBuilder().setName('linkstatus').setDescription('Show your TikTok link status'),
+    new SlashCommandBuilder().setName('rank').setDescription('Show your level')
+      .addUserOption(o => o.setName('user').setDescription('User')),
+    new SlashCommandBuilder().setName('levels').setDescription('Server level leaderboard'),
+    new SlashCommandBuilder().setName('ping').setDescription('Bot latency'),
+    new SlashCommandBuilder().setName('userinfo').setDescription('Info about a user')
+      .addUserOption(o => o.setName('user').setDescription('User')),
+    new SlashCommandBuilder().setName('serverinfo').setDescription('Info about this server'),
+    new SlashCommandBuilder().setName('avatar').setDescription('Show a user\'s avatar')
+      .addUserOption(o => o.setName('user').setDescription('User')),
+    new SlashCommandBuilder().setName('poll').setDescription('Create a yes/no poll')
+      .addStringOption(o => o.setName('question').setDescription('Question').setRequired(true)),
+    new SlashCommandBuilder().setName('tiktok-status').setDescription('TikTok live connection status'),
+    new SlashCommandBuilder().setName('kick').setDescription('Kick a member')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addStringOption(o => o.setName('reason').setDescription('Reason'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.KickMembers),
+    new SlashCommandBuilder().setName('ban').setDescription('Ban a member')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addStringOption(o => o.setName('reason').setDescription('Reason'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
+    new SlashCommandBuilder().setName('timeout').setDescription('Timeout a member')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addIntegerOption(o => o.setName('minutes').setDescription('Minutes').setRequired(true).setMinValue(1).setMaxValue(40320))
+      .addStringOption(o => o.setName('reason').setDescription('Reason'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+    new SlashCommandBuilder().setName('purge').setDescription('Delete N messages')
+      .addIntegerOption(o => o.setName('amount').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
+    new SlashCommandBuilder().setName('warn').setDescription('Warn a member')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+    new SlashCommandBuilder().setName('addpoints').setDescription(`Admin: adjust ${currency}`)
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addIntegerOption(o => o.setName('amount').setDescription('Amount (+/-)').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('config').setDescription('Configure this server')
+      .addChannelOption(o => o.setName('levelup_channel').setDescription('Level-up messages channel'))
+      .addChannelOption(o => o.setName('welcome_channel').setDescription('Welcome messages channel'))
+      .addRoleOption(o => o.setName('autorole').setDescription('Role for new members'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  ].map(c => c.toJSON())
+}
+
+async function registerCommands() {
+  const rest = new REST().setToken(CFG.botToken)
+  const body = buildCommands()
+  if (CFG.guildId) {
+    await rest.put(Routes.applicationGuildCommands(CFG.clientId, CFG.guildId), { body })
+    console.log(`[bot] registered ${body.length} guild commands`)
+  } else {
+    await rest.put(Routes.applicationCommands(CFG.clientId), { body })
+    console.log(`[bot] registered ${body.length} global commands`)
+  }
+}
+
+// ── Animated / clickable Roulette + Slots ──
+const wait = ms => new Promise(r => setTimeout(r, ms))
+// ── Unified casino engine: hub → amount buttons → choice buttons → animated result ──
+const GAME_INFO = {
+  roulette: { t: '🎡 Roulette' }, slots: { t: '🎰 Slots' }, blackjack: { t: '🃏 Blackjack' },
+  crash: { t: '🚀 Crash' }, coinflip: { t: '🪙 Coinflip' }, dice: { t: '🎲 Dice' },
+  cups: { t: '🥤 Cups' }, dostihy: { t: '🏇 Dostihy' }, higherlower: { t: '🔼 Higher / Lower' },
+}
+const notYours = i => i.reply({ content: 'Run the command yourself to play your own game.', ephemeral: true })
+
+function amountRows(game, uid) {
+  const presets = [['100', '100'], ['500', '500'], ['1K', '1000'], ['5K', '5000'], ['All', 'all']]
+  return [new ActionRowBuilder().addComponents(presets.map(([label, val]) =>
+    new ButtonBuilder().setCustomId(`amt|${game}|${val}|${uid}`).setLabel(label)
+      .setStyle(val === 'all' ? ButtonStyle.Danger : ButtonStyle.Secondary)))]
+}
+function choiceRow(game, amount, uid, opts) {
+  return new ActionRowBuilder().addComponents(opts.map(o =>
+    new ButtonBuilder().setCustomId(`play|${game}|${o.v}|${amount}|${uid}`).setLabel(o.l)
+      .setEmoji(o.e || null).setStyle(o.s || ButtonStyle.Secondary)))
+}
+function againRow(game, uid) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`again|${game}|${uid}`).setLabel('Play again').setEmoji('🔄').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`hub|${uid}`).setLabel('Casino').setEmoji('🎰').setStyle(ButtonStyle.Secondary))
+}
+function casinoRows(uid) {
+  const g = Object.entries(GAME_INFO), rows = []
+  for (let x = 0; x < g.length; x += 5) {
+    rows.push(new ActionRowBuilder().addComponents(g.slice(x, x + 5).map(([key, info]) =>
+      new ButtonBuilder().setCustomId(`game|${key}|${uid}`).setLabel(info.t.replace(/^\S+\s/, '')).setEmoji(info.t.split(' ')[0]).setStyle(ButtonStyle.Secondary))))
+  }
+  return rows
+}
+async function handleGamePick(i) {
+  const [, game, uid] = i.customId.split('|'); if (i.user.id !== uid) return notYours(i)
+  return i.update({ embeds: [embed(GAME_INFO[game].t, 'Pick your **bet amount:**')], components: amountRows(game, uid) })
+}
+async function handleHub(i) {
+  const [, uid] = i.customId.split('|'); if (i.user.id !== uid) return notYours(i)
+  return i.update({ embeds: [embed('🎰 Casino', 'Choose a game:')], components: casinoRows(uid) })
+}
+async function handleAgain(i) {
+  const [, game, uid] = i.customId.split('|'); if (i.user.id !== uid) return notYours(i)
+  return i.update({ embeds: [embed(GAME_INFO[game].t, 'Pick your **bet amount:**')], components: amountRows(game, uid) })
+}
+async function handleAmountPick(i) {
+  const [, game, val, uid] = i.customId.split('|'); if (i.user.id !== uid) return notYours(i)
+  const amt = readBet(val, store.getBalance(uid))
+  const e = betError(uid, amt); if (e) return i.reply({ content: e, ephemeral: true })
+  const T = GAME_INFO[game].t, U = (embeds, components) => i.update({ embeds, components })
+  switch (game) {
+    case 'roulette': return U([embed(T, `Betting ${fmt(amt)} — **pick your bet:**`)], rouletteRows(val, uid))
+    case 'slots': return spinSlots(i, true, val)
+    case 'blackjack': return startBlackjack(i, true, val)
+    case 'coinflip': return U([embed(T, `Bet ${fmt(amt)} — heads or tails?`)], [choiceRow('coinflip', val, uid, [{ v: 'heads', l: 'Heads', e: '🙂' }, { v: 'tails', l: 'Tails', e: '🪙' }])])
+    case 'dice': return U([embed(T, `Bet ${fmt(amt)} — guess the roll (win 6x):`)], [choiceRow('dice', val, uid, [1,2,3].map(n => ({ v: String(n), l: String(n) }))), choiceRow('dice', val, uid, [4,5,6].map(n => ({ v: String(n), l: String(n) })))])
+    case 'cups': return U([embed(T, `Bet ${fmt(amt)} — pick a cup (3x):`)], [choiceRow('cups', val, uid, [{ v: '0', l: 'Cup 1', e: '🥤' }, { v: '1', l: 'Cup 2', e: '🥤' }, { v: '2', l: 'Cup 3', e: '🥤' }])])
+    case 'crash': return U([embed(T, `Bet ${fmt(amt)} — cash-out target:`)], [choiceRow('crash', val, uid, [{ v: '1.5', l: '1.5x' }, { v: '2', l: '2x' }, { v: '3', l: '3x' }, { v: '5', l: '5x' }, { v: '10', l: '10x' }])])
+    case 'dostihy': return U([embed(T, `Bet ${fmt(amt)} — pick a horse (≈4x):`)], [choiceRow('dostihy', val, uid, [{ v: '0', l: 'Red', e: '🐎' }, { v: '1', l: 'Blue', e: '🐎' }, { v: '2', l: 'Green', e: '🐎' }, { v: '3', l: 'Yellow', e: '🐎' }])])
+    case 'higherlower': return U([embed(T, `Bet ${fmt(amt)} — next card higher or lower?`)], [choiceRow('higherlower', val, uid, [{ v: 'higher', l: 'Higher', e: '🔼' }, { v: 'lower', l: 'Lower', e: '🔽' }])])
+  }
+}
+async function handlePlay(i) {
+  const [, game, choice, amount, uid] = i.customId.split('|'); if (i.user.id !== uid) return notYours(i)
+  const amt = readBet(amount, store.getBalance(uid))
+  const e = betError(uid, amt); if (e) return i.reply({ content: e, ephemeral: true })
+  store.addPoints(uid, -amt)
+  const end = (embeds) => i.editReply({ embeds, components: [againRow(game, uid)] })
+  const pay = (r, label) => { if (r.payout) { store.addPoints(uid, r.payout); if (r.net > 0) announceWin(i.user.username, label, r.net, store.getBalance(uid)) } }
+  const bal = () => `\nBalance: ${fmt(store.getBalance(uid))}`
+  if (game === 'coinflip') {
+    const r = games.playCoinflip(choice, amt)
+    await i.update({ embeds: [embed('🪙 Coinflip', 'Flipping… 🪙')], components: [] }); await wait(700); pay(r, 'Coinflip')
+    return end([embed('🪙 Coinflip', `It landed **${r.result}**!\n\n${r.win ? `🎉 Won +${fmt(r.net)}` : `💥 Lost ${fmt(amt)}`}${bal()}`, r.win ? 0x2ecc71 : 0xe74c3c)])
+  }
+  if (game === 'dice') {
+    const r = games.playDice(choice ? parseInt(choice) : 0, amt)
+    await i.update({ embeds: [embed('🎲 Dice', 'Rolling… 🎲')], components: [] })
+    for (let k = 0; k < 3; k++) { await wait(350); await i.editReply({ embeds: [embed('🎲 Dice', `Rolling… **${Math.floor(Math.random()*6)+1}**`)] }) }
+    pay(r, 'Dice')
+    return end([embed('🎲 Dice', `You guessed **${choice}**, rolled **${r.roll}**\n\n${r.win ? `🎉 Won +${fmt(r.net)}` : `💥 Lost ${fmt(amt)}`}${bal()}`, r.win ? 0x2ecc71 : 0xe74c3c)])
+  }
+  if (game === 'cups') {
+    const pick = parseInt(choice); const r = games.playCups(pick, amt)
+    await i.update({ embeds: [embed('🥤 Cups', 'Shuffling… 🥤🥤🥤')], components: [] }); await wait(800); pay(r, 'Cups')
+    const row = [0,1,2].map(x => x === r.ball ? '🏀' : '🥤').join('   ')
+    return end([embed('🥤 Cups', `You picked **cup ${pick+1}**\n\n${row}\n\n${r.win ? `🎉 Found it! +${fmt(r.net)}` : `💥 Empty — lost ${fmt(amt)}`}${bal()}`, r.win ? 0x2ecc71 : 0xe74c3c)])
+  }
+  if (game === 'crash') {
+    const target = parseFloat(choice); const r = games.playCrash(target, amt)
+    await i.update({ embeds: [embed('🚀 Crash', `Target **${target}x** — rising…\n\n**1.00x**`)], components: [] })
+    let m = 1; const top = Math.min(r.crash, target)
+    while (m < top) { m = Math.min(top, +(m + Math.max(0.2, m * 0.35)).toFixed(2)); await wait(320); await i.editReply({ embeds: [embed('🚀 Crash', `Target **${target}x** — rising…\n\n**${m.toFixed(2)}x**`)] }) }
+    await wait(300); pay(r, 'Crash')
+    return end([embed('🚀 Crash', `Target: **${target}x**\nCrashed at: **${r.crash.toFixed(2)}x** 💥\n\n${r.win ? `🎉 Cashed out! +${fmt(r.net)}` : `💥 Crashed first — lost ${fmt(amt)}`}${bal()}`, r.win ? 0x2ecc71 : 0xe74c3c)])
+  }
+  if (game === 'dostihy') {
+    const pick = parseInt(choice); const r = games.playRace(pick, amt)
+    await i.update({ embeds: [embed('🏇 Dostihy', 'And they\'re off… 🏇')], components: [] }); await wait(900); pay(r, 'Dostihy')
+    const board = r.order.map((h, pos) => `${['🥇','🥈','🥉','🏁'][pos]} ${r.horses[h]}${h === pick ? ' ⬅️ you' : ''}`).join('\n')
+    return end([embed('🏇 Dostihy', `${board}\n\n${r.win ? `🎉 Your horse won! +${fmt(r.net)}` : `💥 Lost ${fmt(amt)}`}${bal()}`, r.win ? 0x2ecc71 : 0xe74c3c)])
+  }
+  if (game === 'higherlower') {
+    const r = games.playHigherLower(choice, amt)
+    await i.update({ embeds: [embed('🔼 Higher / Lower', `First card: **${r.a}**\nYou guessed **${choice}**…`)], components: [] }); await wait(700); pay(r, 'Higher/Lower')
+    return end([embed('🔼 Higher / Lower', `First card: **${r.a}**\nYou guessed **${choice}**\nNext card: **${r.b}**\n\n${r.win ? `🎉 Correct! +${fmt(r.net)}` : `💥 Lost ${fmt(amt)}`}${bal()}`, r.win ? 0x2ecc71 : 0xe74c3c)])
+  }
+}
+async function startBlackjack(i, isButton, rawAmount) {
+  const uid = i.user.id
+  const amount = readBet(rawAmount, store.getBalance(uid))
+  const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+  store.addPoints(uid, -amount)
+  const g = { uid, amount, player: [games.drawCard(), games.drawCard()], dealer: [games.drawCard(), games.drawCard()] }
+  if (games.isBlackjack(g.player)) {
+    const win = Math.floor(amount * 2.5); store.addPoints(uid, win); announceWin(i.user.username, 'Blackjack', win - amount, store.getBalance(uid))
+    const payload = { embeds: [bjEmbed(g, true, `🃏 Blackjack! +${fmt(win - amount)}\nBalance: ${fmt(store.getBalance(uid))}`, 0x2ecc71)], components: [againRow('blackjack', uid)] }
+    return isButton ? i.update(payload) : i.reply(payload)
+  }
+  bjGames.set(uid, g)
+  const payload = { embeds: [bjEmbed(g, false, 'Your move:')], components: [bjButtons()] }
+  return isButton ? i.update(payload) : i.reply(payload)
+}
+const colorDot = c => c === 'red' ? '🔴' : c === 'black' ? '⚫' : '🟢'
+function betLabel(type, number) {
+  if (type === 'number') return `Number ${number}`
+  return { red: 'Red', black: 'Black', green: 'Green/0', even: 'Even', odd: 'Odd', low: 'Low 1-18', high: 'High 19-36' }[type] || type
+}
+function rouletteRows(rawAmount, uid) {
+  const b = (id, label, emoji, style = ButtonStyle.Secondary) =>
+    new ButtonBuilder().setCustomId(`rlt|${id}|${rawAmount}|${uid}`).setLabel(label).setEmoji(emoji).setStyle(style)
+  return [
+    new ActionRowBuilder().addComponents(
+      b('red', 'Red', '🔴', ButtonStyle.Danger), b('black', 'Black', '⚫'), b('green', 'Green', '🟢', ButtonStyle.Success)),
+    new ActionRowBuilder().addComponents(
+      b('even', 'Even', '2️⃣'), b('odd', 'Odd', '1️⃣'), b('low', '1-18', '⬇️'), b('high', '19-36', '⬆️')),
+  ]
+}
+async function spinRoulette(i, isButton, betType, number, rawAmount) {
+  const uid = i.user.id
+  const amount = readBet(rawAmount, store.getBalance(uid))
+  const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+  store.addPoints(uid, -amount)
+  const r = games.playRoulette({ type: betType, number }, amount)
+  const frame = n => embed('🎡 Roulette', `Bet: ${fmt(amount)} on **${betLabel(betType, number)}**\n\n➡️  ${colorDot(games.rouletteColor(n))}  **${n}**\n\n*spinning…*`)
+  if (isButton) await i.update({ embeds: [frame(rnd37())], components: [] })
+  else await i.reply({ embeds: [frame(rnd37())] })
+  for (let k = 0; k < 4; k++) { await wait(430); await i.editReply({ embeds: [frame(rnd37())] }) }
+  await wait(450)
+  if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Roulette', r.net, store.getBalance(uid)) }
+  const desc = `Bet: ${fmt(amount)} on **${betLabel(betType, number)}**\nBall landed on ${colorDot(r.color)} **${r.n}** (${r.color})\n\n${r.win ? `🎉 **You won!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`
+  await i.editReply({ embeds: [embed('🎡 Roulette', desc, r.win ? 0x2ecc71 : 0xe74c3c)], components: rouletteRows(rawAmount, uid) })
+}
+const rnd37 = () => Math.floor(Math.random() * 37)
+async function handleRouletteButton(i) {
+  const [, type, rawAmount, uid] = i.customId.split('|')
+  if (i.user.id !== uid) return i.reply({ content: 'This isn\'t your table — run `/roulette` to play your own.', ephemeral: true })
+  return spinRoulette(i, true, type, null, rawAmount)
+}
+
+const SLOT_ANIM = ['🍒','🍋','🍉','🔔','⭐','💎','7️⃣']
+const slotSpin = () => [0,0,0].map(() => SLOT_ANIM[Math.floor(Math.random() * SLOT_ANIM.length)])
+async function spinSlots(i, isButton, rawAmount) {
+  const uid = i.user.id
+  const amount = readBet(rawAmount, store.getBalance(uid))
+  const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+  store.addPoints(uid, -amount)
+  const r = games.playSlots(amount)
+  const frame = reels => embed('🎰 Slots', `Bet: ${fmt(amount)}\n\n**[ ${reels.join('  |  ')} ]**\n\n*spinning…*`)
+  if (isButton) await i.update({ embeds: [frame(slotSpin())], components: [] })
+  else await i.reply({ embeds: [frame(slotSpin())] })
+  for (let k = 0; k < 3; k++) { await wait(430); await i.editReply({ embeds: [frame(slotSpin())] }) }
+  await wait(450)
+  if (r.payout) { store.addPoints(uid, r.payout); if (r.net > 0) announceWin(i.user.username, 'Slots', r.net, store.getBalance(uid)) }
+  const msg = r.kind === 'triple' ? `🎉 **JACKPOT!** +${fmt(r.net)}` : r.kind === 'pair' ? `✨ Two match! +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`
+  const againRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`slot|${rawAmount}|${uid}`).setLabel('Spin again').setEmoji('🎰').setStyle(ButtonStyle.Primary))
+  await i.editReply({ embeds: [embed('🎰 Slots', `Bet: ${fmt(amount)}\n\n**[ ${r.reels.join('  |  ')} ]**\n\n${msg}\nBalance: ${fmt(store.getBalance(uid))}`, r.payout ? 0x2ecc71 : 0xe74c3c)], components: [againRow] })
+}
+async function handleSlotsButton(i) {
+  const [, rawAmount, uid] = i.customId.split('|')
+  if (i.user.id !== uid) return i.reply({ content: 'This isn\'t your machine — run `/slots` to play.', ephemeral: true })
+  return spinSlots(i, true, rawAmount)
+}
+
+async function handleInteraction(i) {
+  if (i.isButton()) {
+    if (i.customId.startsWith('bj_')) return handleBlackjackButton(i).catch(e => console.error('[bj]', e))
+    if (i.customId.startsWith('game|')) return handleGamePick(i).catch(e => console.error('[game]', e))
+    if (i.customId.startsWith('hub|')) return handleHub(i).catch(e => console.error('[hub]', e))
+    if (i.customId.startsWith('amt|')) return handleAmountPick(i).catch(e => console.error('[amt]', e))
+    if (i.customId.startsWith('play|')) return handlePlay(i).catch(e => console.error('[play]', e))
+    if (i.customId.startsWith('again|')) return handleAgain(i).catch(e => console.error('[again]', e))
+    if (i.customId.startsWith('rlt|')) return handleRouletteButton(i).catch(e => console.error('[rlt]', e))
+    if (i.customId.startsWith('slot|')) return handleSlotsButton(i).catch(e => console.error('[slot]', e))
+    return
+  }
+  if (!i.isChatInputCommand()) return
+  const uid = i.user.id
+  try {
+    switch (i.commandName) {
+      case 'balance': { const t = i.options.getUser('user') || i.user; return i.reply({ embeds: [embed(`${t.username}'s wallet`, fmt(store.getBalance(t.id)))] }) }
+      case 'daily': {
+        const last = dailyCooldown.get(uid) || 0, wait = 22 * 3600000
+        if (Date.now() - last < wait) { const l = wait - (Date.now() - last); return i.reply({ embeds: [embed('⏳ Already claimed', `Back in **${Math.floor(l/3600000)}h ${Math.floor((l%3600000)/60000)}m**`, 0xf0a020)], ephemeral: true }) }
+        dailyCooldown.set(uid, Date.now())
+        return i.reply({ embeds: [embed('✅ Daily claimed', `+${fmt(C().daily)}\nBalance: ${fmt(store.addPoints(uid, C().daily))}`)] })
+      }
+      case 'give': {
+        const t = i.options.getUser('user'), amount = i.options.getInteger('amount')
+        if (t.bot || t.id === uid) return i.reply({ content: 'Pick another (non-bot) user.', ephemeral: true })
+        if (store.getBalance(uid) < amount) return i.reply({ content: `Not enough ${C().currency}.`, ephemeral: true })
+        store.addPoints(uid, -amount); store.addPoints(t.id, amount)
+        return i.reply({ embeds: [embed('💸 Transfer', `<@${uid}> gave ${fmt(amount)} to <@${t.id}>`)] })
+      }
+      case 'leaderboard': {
+        const top = store.topBalances(10)
+        if (!top.length) return i.reply('No balances yet.')
+        const lines = top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `**${idx+1}.**`} ${r.id.startsWith('tt:') ? `🎵 ${store.nameFor(r.id.slice(3))} (unlinked)` : `<@${r.id}>`} — ${fmt(r.points)}`)
+        return i.reply({ embeds: [embed(`🏆 ${C().currency} Leaderboard`, lines.join('\n'))] })
+      }
+      case 'roulette': {
+        const rawAmount = i.options.getString('amount'), bet = i.options.getString('bet'), number = i.options.getInteger('number')
+        if (!rawAmount) return i.reply({ embeds: [embed('🎡 Roulette', 'Pick your **bet amount:**')], components: amountRows('roulette', uid) })
+        const amount = readBet(rawAmount, store.getBalance(uid))
+        const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+        if (bet) {
+          if (bet === 'number' && number === null) return i.reply({ content: 'Provide `number` (0-36) for a single-number bet.', ephemeral: true })
+          return spinRoulette(i, false, bet, number, rawAmount)
+        }
+        // no bet chosen → show clickable bet buttons
+        return i.reply({ embeds: [embed('🎡 Roulette', `Betting ${fmt(amount)} — **pick your bet:**`)], components: rouletteRows(rawAmount, uid) })
+      }
+      case 'coinflip': {
+        const side = i.options.getString('side'), amount = readBet(i.options.getString('amount'), store.getBalance(uid))
+        const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+        store.addPoints(uid, -amount)
+        const r = games.playCoinflip(side, amount)
+        if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Coinflip', r.net, store.getBalance(uid)) }
+        return i.reply({ embeds: [embed('🪙 Coinflip', `🪙 ${r.result[0].toUpperCase()+r.result.slice(1)}\n\n${r.win ? `🎉 **Won!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
+      }
+      case 'dice': {
+        const guess = i.options.getInteger('guess'), amount = readBet(i.options.getString('amount'), store.getBalance(uid))
+        const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+        store.addPoints(uid, -amount)
+        const r = games.playDice(guess, amount)
+        if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Dice', r.net, store.getBalance(uid)) }
+        return i.reply({ embeds: [embed('🎲 Dice', `Guessed **${guess}**, rolled **${r.roll}**\n\n${r.win ? `🎉 **Won!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
+      }
+      case 'slots': {
+        const rawAmount = i.options.getString('amount')
+        if (!rawAmount) return i.reply({ embeds: [embed('🎰 Slots', 'Pick your **bet amount:**')], components: amountRows('slots', uid) })
+        return spinSlots(i, false, rawAmount)
+      }
+      case 'crash': {
+        const target = i.options.getNumber('target'), amount = readBet(i.options.getString('amount'), store.getBalance(uid))
+        const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+        store.addPoints(uid, -amount)
+        const r = games.playCrash(target, amount)
+        if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Crash', r.net, store.getBalance(uid)) }
+        return i.reply({ embeds: [embed('🚀 Crash', `Cash-out target: **${target.toFixed(2)}x**\nCrashed at: **${r.crash.toFixed(2)}x** 💥\n\n${r.win ? `🎉 **Cashed out!** +${fmt(r.net)}` : `💥 Crashed first — lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
+      }
+      case 'cups': {
+        const pick = i.options.getInteger('cup') - 1, amount = readBet(i.options.getString('amount'), store.getBalance(uid))
+        const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+        store.addPoints(uid, -amount)
+        const r = games.playCups(pick, amount)
+        if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Cups', r.net, store.getBalance(uid)) }
+        const row = [0,1,2].map(x => x === r.ball ? '🏀' : '🥤').join('  ')
+        return i.reply({ embeds: [embed('🥤 Cups', `You picked cup **${pick+1}**\n\n${row}\n\n${r.win ? `🎉 **Found it!** +${fmt(r.net)}` : `💥 Empty — lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
+      }
+      case 'dostihy': {
+        const pick = i.options.getInteger('horse') - 1, amount = readBet(i.options.getString('amount'), store.getBalance(uid))
+        const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+        store.addPoints(uid, -amount)
+        const r = games.playRace(pick, amount)
+        if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Dostihy', r.net, store.getBalance(uid)) }
+        const board = r.order.map((h, pos) => `${['🥇','🥈','🥉','🏁'][pos]} ${r.horses[h]}${h === pick ? ' ⬅️ you' : ''}`).join('\n')
+        return i.reply({ embeds: [embed('🏇 Dostihy', `${board}\n\n${r.win ? `🎉 **Your horse won!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
+      }
+      case 'higherlower': {
+        const guess = i.options.getString('guess'), amount = readBet(i.options.getString('amount'), store.getBalance(uid))
+        const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
+        store.addPoints(uid, -amount)
+        const r = games.playHigherLower(guess, amount)
+        if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Higher/Lower', r.net, store.getBalance(uid)) }
+        return i.reply({ embeds: [embed('🔼 Higher / Lower', `First card: **${r.a}**\nYou guessed **${guess}**\nNext card: **${r.b}**\n\n${r.win ? `🎉 **Correct!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
+      }
+      case 'casino':
+        return i.reply({ embeds: [embed('🎰 Casino', 'Choose a game:')], components: casinoRows(uid) })
+      case 'weblogin': {
+        const code = webAuth.createLoginCode(uid)
+        const url = CFG.webUrl || `http://localhost:${CFG.webPort || 3000}`
+        return i.reply({ embeds: [embed('🕹️ Web Casino Login', `Open **${url}** and enter this code:\n\n# \`${code}\`\n\nExpires in 10 minutes. Your balance and winnings are the same as here.`)], ephemeral: true })
+      }
+      case 'blackjack': {
+        const rawAmount = i.options.getString('amount')
+        if (!rawAmount) return i.reply({ embeds: [embed('🃏 Blackjack', 'Pick your **bet amount:**')], components: amountRows('blackjack', uid) })
+        return startBlackjack(i, false, rawAmount)
+      }
+      case 'link': {
+        const ex = store.tiktokForDiscord(uid)
+        if (ex) return i.reply({ content: `Already linked to **@${store.nameFor(ex)}**. Use /unlink first.`, ephemeral: true })
+        const code = store.createLinkCode(uid)
+        return i.reply({ embeds: [embed('🔗 Link your TikTok', `1. Join the TikTok LIVE.\n2. Type this in the live chat:\n\n# \`${code}\`\n\nExpires in 15 min. Your live points move here automatically.`)], ephemeral: true })
+      }
+      case 'unlink': { const r = store.unlink(uid); return i.reply({ content: r ? `Unlinked from **@${store.nameFor(r)}**.` : 'No linked TikTok.', ephemeral: true }) }
+      case 'linkstatus': { const tt = store.tiktokForDiscord(uid); return i.reply({ embeds: [embed('🔗 Link status', tt ? `Linked to **@${store.nameFor(tt)}**\nBalance: ${fmt(store.getBalance(uid))}` : 'Not linked. Use /link.')], ephemeral: true }) }
+      case 'rank': { const t = i.options.getUser('user') || i.user, x = store.getXp(t.id); return i.reply({ embeds: [embed(`📊 ${t.username}`, `**Level ${x.level}**\n${progressBar(x.xp, x.need)}\n${x.xp} / ${x.need} XP`)] }) }
+      case 'levels': { const top = store.topXp(10); if (!top.length) return i.reply('No XP yet.'); return i.reply({ embeds: [embed('📈 Level Leaderboard', top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `**${idx+1}.**`} <@${r.id}> — Level **${r.level}** (${r.xp} XP)`).join('\n'))] }) }
+      case 'ping': return i.reply({ embeds: [embed('🏓 Pong', `WebSocket: **${Math.round(client.ws.ping)}ms**`)] })
+      case 'userinfo': {
+        const t = i.options.getUser('user') || i.user, m = await i.guild?.members.fetch(t.id).catch(() => null)
+        return i.reply({ embeds: [new EmbedBuilder().setColor(0x00e5a0).setTitle(`👤 ${t.username}`).setThumbnail(t.displayAvatarURL()).addFields(
+          { name: 'ID', value: t.id, inline: true },
+          { name: 'Created', value: `<t:${Math.floor(t.createdTimestamp/1000)}:R>`, inline: true },
+          ...(m ? [{ name: 'Joined', value: `<t:${Math.floor(m.joinedTimestamp/1000)}:R>`, inline: true }] : []),
+          { name: 'Balance', value: fmt(store.getBalance(t.id)), inline: true },
+          { name: 'Level', value: `${store.getXp(t.id).level}`, inline: true })] })
+      }
+      case 'serverinfo': { const g = i.guild; return i.reply({ embeds: [new EmbedBuilder().setColor(0x00e5a0).setTitle(`🏠 ${g.name}`).setThumbnail(g.iconURL()).addFields(
+        { name: 'Members', value: `${g.memberCount}`, inline: true },
+        { name: 'Created', value: `<t:${Math.floor(g.createdTimestamp/1000)}:R>`, inline: true },
+        { name: 'Owner', value: `<@${g.ownerId}>`, inline: true })] }) }
+      case 'avatar': { const t = i.options.getUser('user') || i.user; return i.reply({ embeds: [new EmbedBuilder().setColor(0x00e5a0).setTitle(`${t.username}'s avatar`).setImage(t.displayAvatarURL({ size: 512 }))] }) }
+      case 'poll': { const q = i.options.getString('question'), m = await i.reply({ embeds: [embed('📊 Poll', q)], fetchReply: true }); await m.react('👍'); await m.react('👎'); return }
+      case 'tiktok-status': { const s = require('./tiktok').status(); return i.reply({ embeds: [embed('🎵 TikTok Status', !s.enabled ? 'Disabled (no username set).' : `Account: **@${s.username}**\nLive: ${s.connected ? '🟢 Connected' : '🔴 Offline'}\nActive viewers: **${s.activeViewers}**`)] }) }
+      case 'kick': { const t = i.options.getMember('user'), reason = i.options.getString('reason') || 'No reason'; if (!t?.kickable) return i.reply({ content: 'Can\'t kick that user.', ephemeral: true }); await t.kick(reason); return i.reply({ embeds: [embed('👢 Kicked', `<@${t.id}> — ${reason}`, 0xf0a020)] }) }
+      case 'ban': { const u = i.options.getUser('user'), reason = i.options.getString('reason') || 'No reason'; await i.guild.members.ban(u.id, { reason }).catch(() => null); return i.reply({ embeds: [embed('🔨 Banned', `<@${u.id}> — ${reason}`, 0xe74c3c)] }) }
+      case 'timeout': { const t = i.options.getMember('user'), min = i.options.getInteger('minutes'), reason = i.options.getString('reason') || 'No reason'; if (!t?.moderatable) return i.reply({ content: 'Can\'t timeout that user.', ephemeral: true }); await t.timeout(min*60000, reason); return i.reply({ embeds: [embed('🔇 Timed out', `<@${t.id}> for **${min}m** — ${reason}`, 0xf0a020)] }) }
+      case 'purge': { const n = i.options.getInteger('amount'), d = await i.channel.bulkDelete(n, true).catch(() => null); return i.reply({ content: `🧹 Deleted **${d?.size || 0}** messages.`, ephemeral: true }) }
+      case 'warn': { const u = i.options.getUser('user'), reason = i.options.getString('reason'), c = store.addWarn(u.id, uid, reason); u.send(`⚠️ Warned in **${i.guild.name}**: ${reason}`).catch(() => null); return i.reply({ embeds: [embed('⚠️ Warned', `<@${u.id}> — ${reason}\nTotal: **${c}**`, 0xf0a020)] }) }
+      case 'addpoints': { const u = i.options.getUser('user'), amount = i.options.getInteger('amount'), b = store.addPoints(u.id, amount); return i.reply({ embeds: [embed('🛠️ Balance adjusted', `<@${u.id}> ${amount>=0?'+':''}${amount}\nNew: ${fmt(b)}`)] }) }
+      case 'config': {
+        const patch = {}
+        const lc = i.options.getChannel('levelup_channel'); if (lc) patch.levelupChannel = lc.id
+        const wc = i.options.getChannel('welcome_channel'); if (wc) patch.welcomeChannel = wc.id
+        const ar = i.options.getRole('autorole'); if (ar) patch.autorole = ar.id
+        if (!Object.keys(patch).length) { const c = store.getConfig(i.guildId); return i.reply({ embeds: [embed('⚙️ Config', `Level-up: ${c.levelupChannel?`<#${c.levelupChannel}>`:'—'}\nWelcome: ${c.welcomeChannel?`<#${c.welcomeChannel}>`:'—'}\nAutorole: ${c.autorole?`<@&${c.autorole}>`:'—'}`)], ephemeral: true }) }
+        store.setConfig(i.guildId, patch); return i.reply({ embeds: [embed('✅ Config updated', Object.keys(patch).join(', '))], ephemeral: true })
+      }
+    }
+  } catch (e) {
+    console.error('[bot] interaction error:', e)
+    if (!i.replied && !i.deferred) i.reply({ content: '⚠️ Something went wrong.', ephemeral: true }).catch(() => {})
+  }
+}
+
+function onMessage(msg) {
+  if (msg.author.bot || !msg.guild) return
+  const now = Date.now()
+  if ((xpCooldown.get(msg.author.id) || 0) > now) return
+  xpCooldown.set(msg.author.id, now + 60000)
+  const res = store.addXp(msg.author.id, 15 + Math.floor(Math.random() * 11))
+  if (res.leveledUp) {
+    const cfg = store.getConfig(msg.guild.id)
+    const ch = cfg.levelupChannel ? msg.guild.channels.cache.get(cfg.levelupChannel) : msg.channel
+    ch?.send({ embeds: [embed('⬆️ Level Up!', `<@${msg.author.id}> reached **Level ${res.level}**!`)] }).catch(() => {})
+  }
+}
+
+function onMemberAdd(member) {
+  const cfg = store.getConfig(member.guild.id)
+  if (cfg.autorole) member.roles.add(cfg.autorole).catch(() => {})
+  if (cfg.welcomeChannel) member.guild.channels.cache.get(cfg.welcomeChannel)
+    ?.send({ embeds: [embed('👋 Welcome!', `Welcome <@${member.id}> to **${member.guild.name}**! Use /link to connect your TikTok.`)] }).catch(() => {})
+}
+
+// DM users when their TikTok link is confirmed (fired from tiktok.js via bus)
+bus.on('link', async ({ discordId, nickname }) => {
+  const u = client && await client.users.fetch(discordId).catch(() => null)
+  u?.send(`✅ Your TikTok **@${nickname}** is now linked! Your live points are on this account — use /balance.`).catch(() => {})
+})
+
+async function startBot(cfg) {
+  CFG = cfg || {}
+  if (!CFG.botToken || !CFG.clientId) throw new Error('BOT_TOKEN and CLIENT_ID are required')
+  // Base intents need NO privileged toggles. If the app has the privileged
+  // intents enabled in the Developer Portal, we add them for XP/welcome/autorole.
+  const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages]
+  if (CFG.privilegedIntents) intents.push(GatewayIntentBits.GuildMembers, GatewayIntentBits.MessageContent)
+  client = new Client({ intents, partials: [Partials.Channel] })
+  client.on('interactionCreate', handleInteraction)
+  client.on('messageCreate', onMessage)
+  client.on('guildMemberAdd', onMemberAdd)
+  client.once('ready', async () => {
+    console.log(`[bot] logged in as ${client.user.tag}`)
+    client.user.setActivity('TikTok LIVE 🎰', { type: 3 })
+    bus.emit('status', { discord: true, tag: client.user.tag })
+    try { await registerCommands() } catch (e) { console.error('[bot] register failed', e.message) }
+  })
+  await client.login(CFG.botToken)
+  return client
+}
+
+async function stopBot() { try { await client?.destroy() } catch {} client = null }
+
+module.exports = { startBot, stopBot, botStatus: () => ({ up: !!client, tag: client?.user?.tag || null }) }

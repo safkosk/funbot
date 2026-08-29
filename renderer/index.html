@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FunBot Studio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- ICON RAIL -->
+    <aside class="rail">
+      <div class="rail-logo">🎰</div>
+      <button class="rail-item active" data-view="start"><span class="ri">🏠</span><span class="rl">Start</span></button>
+      <button class="rail-item" data-view="setup"><span class="ri">⚙️</span><span class="rl">Setup</span></button>
+      <button class="rail-item" data-view="overlays"><span class="ri">🖥️</span><span class="rl">Overlays</span></button>
+      <button class="rail-item" data-view="feed"><span class="ri">📡</span><span class="rl">Feed</span></button>
+      <button class="rail-item" data-view="points"><span class="ri">💯</span><span class="rl">Points</span></button>
+      <button class="rail-item" data-view="games"><span class="ri">🎲</span><span class="rl">Games</span></button>
+    </aside>
+
+    <!-- SUBMENU -->
+    <aside class="submenu">
+      <div class="submenu-header" id="submenu-title">Start <span class="chev">▾</span></div>
+      <div class="submenu-list" id="submenu-list"></div>
+      <div class="submenu-foot">
+        <div class="up-card">✨ FunBot <b>Studio</b><span class="arrow">→</span></div>
+        <div class="need-help">💬 Need help? <a id="open-discord">Docs</a></div>
+      </div>
+    </aside>
+
+    <!-- MAIN -->
+    <div class="content">
+      <!-- TOP BAR -->
+      <header class="topbar">
+        <div class="search"><span>🔍</span><input placeholder="Search" /></div>
+        <div class="crumbs" id="crumbs">Start / Overview</div>
+        <div class="top-actions">
+          <button id="btn-connect" class="connect">▶ Start Services</button>
+          <div class="coins" id="coins">🪙 0</div>
+          <div class="profile">
+            <div class="avatar">S</div>
+            <div class="pinfo"><div class="pname">safkoware</div><div id="pstatus" class="pstate off">Disconnected</div></div>
+          </div>
+        </div>
+      </header>
+
+      <main id="main">
+        <!-- START -->
+        <section class="view active" data-view="start">
+          <h1 class="page-title">Welcome!</h1>
+          <p class="lead">Your TikTok LIVE points + Discord gambling control center. Connect Discord and your TikTok account in <b>Setup</b>, then hit <b>Start Services</b>.</p>
+
+          <div class="card" id="s-connection">
+            <h2 class="sec">Connection</h2>
+            <div class="status-grid">
+              <div class="stat"><div class="stat-ico">🤖</div><div><div class="stat-label">Discord Bot</div><div id="st-discord" class="stat-val off">Offline</div></div></div>
+              <div class="stat"><div class="stat-ico">🎵</div><div><div class="stat-label">TikTok LIVE</div><div id="st-tiktok" class="stat-val off">Offline</div></div></div>
+              <div class="stat"><div class="stat-ico">👥</div><div><div class="stat-label">Active Viewers</div><div id="st-viewers" class="stat-val">0</div></div></div>
+              <div class="stat"><div class="stat-ico">🖥️</div><div><div class="stat-label">Overlay Server</div><div id="st-overlay" class="stat-val on">Running</div></div></div>
+            </div>
+          </div>
+
+          <div class="card" id="s-quick">
+            <h2 class="sec">Quick Access</h2>
+            <div class="quick-grid">
+              <div class="quick"><div class="q-top">🎡 Roulette <span class="q-tag on">Enabled</span></div><div class="muted">/roulette · red · black · green · number</div></div>
+              <div class="quick"><div class="q-top">🎰 Slots <span class="q-tag on">Enabled</span></div><div class="muted">/slots · triple to jackpot</div></div>
+              <div class="quick"><div class="q-top">🪙 Coinflip <span class="q-tag on">Enabled</span></div><div class="muted">/coinflip · double or nothing</div></div>
+            </div>
+          </div>
+
+          <div class="card banner">
+            <div class="banner-inner">
+              <h2>How viewers earn & spend</h2>
+              <p class="muted">Watch the live + send gifts → earn points. Type <code>/link</code> in Discord, drop the code in the live chat, then gamble the points on Discord. Everything syncs automatically.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETUP -->
+        <section class="view" data-view="setup">
+          <h1 class="page-title">Setup</h1>
+          <p class="lead">Define the basic settings.</p>
+          <form id="settings-form">
+            <div class="card" id="set-discord">
+              <h2 class="sec">Discord</h2>
+              <div class="frow"><label>Bot Token <span class="req">(Required)</span></label><input type="password" name="botToken" placeholder="Bot token" /></div>
+              <div class="frow"><label>Application (Client) ID <span class="req">(Required)</span></label><input name="clientId" placeholder="Client ID" /></div>
+              <div class="frow"><label>Test Server (Guild) ID</label><input name="guildId" placeholder="Optional — instant slash commands" /></div>
+            </div>
+
+            <div class="card" id="set-tiktok">
+              <h2 class="sec">TikTok & Points System</h2>
+              <div class="frow"><label>Your TikTok Name <span class="req">(Required)</span></label><input name="tiktokUsername" placeholder="username (no @)" /></div>
+              <div class="frow"><label>Points per minute watched</label><input type="number" name="watchPerMin" min="0" /></div>
+              <div class="frow"><label>Active window (minutes)</label><input type="number" name="activeWindowMin" min="1" /></div>
+              <div class="frow"><label>Points per gift coin</label><input type="number" name="giftPerCoin" min="0" step="0.1" /></div>
+            </div>
+
+            <div class="card" id="set-economy">
+              <h2 class="sec">Economy</h2>
+              <div class="frow"><label>Name of your currency</label><input name="currencyName" /></div>
+              <div class="frow"><label>Currency emoji</label><input name="currencyEmoji" /></div>
+              <div class="frow"><label>Daily reward</label><input type="number" name="dailyAmount" min="0" /></div>
+              <div class="frow"><label>Minimum bet</label><input type="number" name="minBet" min="1" /></div>
+            </div>
+
+            <div class="card" id="set-advanced">
+              <h2 class="sec">Advanced</h2>
+              <div class="frow"><label>Overlay server port</label><input type="number" name="overlayPort" min="1024" max="65535" /></div>
+              <div class="frow"><label>Custom gift values <span class="muted">(JSON: gift → points)</span></label><textarea name="giftTable" rows="3" placeholder='{ "Rose": 5, "Galaxy": 1000 }'></textarea></div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn primary">💾 Save</button>
+              <button type="button" id="save-restart" class="btn">💾 Save & Restart services</button>
+              <span id="save-msg" class="muted"></span>
+            </div>
+          </form>
+        </section>
+
+        <!-- OVERLAYS -->
+        <section class="view" data-view="overlays">
+          <h1 class="page-title">Overlay Gallery</h1>
+          <p class="lead">Add these as a <b>Browser Source</b> in OBS. They update live while services run.</p>
+          <div id="overlay-list" class="overlay-cards"></div>
+        </section>
+
+        <!-- FEED -->
+        <section class="view" data-view="feed">
+          <h1 class="page-title">Live Feed</h1>
+          <div class="feed-head">
+            <p class="lead" style="margin:0">Real-time gifts, comments, follows and payouts.</p>
+            <label class="check"><input type="checkbox" id="filter-gifts" /> Gifts only</label>
+          </div>
+          <div id="feed" class="feed card"></div>
+        </section>
+
+        <!-- POINTS -->
+        <section class="view" data-view="points">
+          <h1 class="page-title">Points</h1>
+          <div class="feed-head">
+            <p class="lead" style="margin:0">Leaderboard & balances. Adjust points inline.</p>
+            <button id="refresh-points" class="btn small">↻ Refresh</button>
+          </div>
+          <div class="card nopad">
+            <table class="grid">
+              <thead><tr><th>#</th><th>User</th><th>ID</th><th>Points Total</th><th>Adjust</th></tr></thead>
+              <tbody id="points-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- GAMES -->
+        <section class="view" data-view="games">
+          <h1 class="page-title">Games & Commands</h1>
+          <p class="lead">Everything your viewers can run in Discord.</p>
+          <div class="cmd-grid" id="cmd-grid"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <script src="renderer.js"></script>
+</body>
+</html>
