@@ -1,13 +1,13 @@
 {
-  "name": "funbot-studio",
+  "name": "funbot-casino",
   "version": "1.0.0",
-  "description": "FunBot Studio — desktop app: TikTok Live points, Discord economy & gambling, OBS overlays",
-  "main": "main.js",
+  "description": "FunBot — Discord casino bot + animated web casino + TikTok Live points",
+  "main": "discord-bot.js",
   "author": "SXS Tweaks",
   "scripts": {
-    "start": "electron .",
-    "bot": "node headless.js",
-    "build": "electron-builder --win --x64"
+    "start": "node discord-bot.js",
+    "app": "electron .",
+    "desktop-build": "electron-builder --win --x64"
   },
   "dependencies": {
     "discord.js": "^14.27.0",
@@ -16,12 +16,5 @@
   "devDependencies": {
     "electron": "^28.3.3",
     "electron-builder": "^24.13.3"
-  },
-  "build": {
-    "appId": "com.safkoware.funbot",
-    "productName": "FunBot Studio",
-    "files": ["main.js", "preload.js", "headless.js", "core/**/*", "renderer/**/*", "overlays/**/*"],
-    "win": { "target": "nsis" },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
   }
 }
