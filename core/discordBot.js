@@ -3,7 +3,7 @@
 const {
   Client, GatewayIntentBits, Partials, REST, Routes,
   SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder,
-  ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType,
 } = require('discord.js')
 const store = require('./store')
 const games = require('./games')
@@ -179,7 +179,10 @@ function buildCommands() {
     new SlashCommandBuilder().setName('config').setDescription('Configure this server')
       .addChannelOption(o => o.setName('levelup_channel').setDescription('Level-up messages channel'))
       .addChannelOption(o => o.setName('welcome_channel').setDescription('Welcome messages channel'))
+      .addStringOption(o => o.setName('welcome_message').setDescription('Welcome text — use {user} {username} {server} {count}'))
       .addRoleOption(o => o.setName('autorole').setDescription('Role for new members'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('counters').setDescription('Create live member-count channels (📊 Server Stats)')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
   ].map(c => c.toJSON())
 }
@@ -541,9 +544,15 @@ async function handleInteraction(i) {
         const patch = {}
         const lc = i.options.getChannel('levelup_channel'); if (lc) patch.levelupChannel = lc.id
         const wc = i.options.getChannel('welcome_channel'); if (wc) patch.welcomeChannel = wc.id
+        const wm = i.options.getString('welcome_message'); if (wm) patch.welcomeMessage = wm
         const ar = i.options.getRole('autorole'); if (ar) patch.autorole = ar.id
-        if (!Object.keys(patch).length) { const c = store.getConfig(i.guildId); return i.reply({ embeds: [embed('⚙️ Config', `Level-up: ${c.levelupChannel?`<#${c.levelupChannel}>`:'—'}\nWelcome: ${c.welcomeChannel?`<#${c.welcomeChannel}>`:'—'}\nAutorole: ${c.autorole?`<@&${c.autorole}>`:'—'}`)], ephemeral: true }) }
+        if (!Object.keys(patch).length) { const c = store.getConfig(i.guildId); return i.reply({ embeds: [embed('⚙️ Config', `Level-up: ${c.levelupChannel?`<#${c.levelupChannel}>`:'—'}\nWelcome: ${c.welcomeChannel?`<#${c.welcomeChannel}>`:'—'}\nWelcome msg: ${c.welcomeMessage?'custom':'default'}\nAutorole: ${c.autorole?`<@&${c.autorole}>`:'—'}\nCounters: ${c.counters?'✅ set up':'—'}`)], ephemeral: true }) }
         store.setConfig(i.guildId, patch); return i.reply({ embeds: [embed('✅ Config updated', Object.keys(patch).join(', '))], ephemeral: true })
+      }
+      case 'counters': {
+        await i.reply({ content: '⏳ Creating the 📊 Server Stats category…', ephemeral: true })
+        try { await setupCounters(i.guild); return i.editReply('✅ Created **📊 Server Stats** with live Members / Humans / Boosts counters. They auto-update as people join & leave.') }
+        catch (e) { return i.editReply('❌ Could not create channels — make sure I have **Manage Channels**. ' + e.message) }
       }
     }
   } catch (e) {
@@ -568,8 +577,60 @@ function onMessage(msg) {
 function onMemberAdd(member) {
   const cfg = store.getConfig(member.guild.id)
   if (cfg.autorole) member.roles.add(cfg.autorole).catch(() => {})
-  if (cfg.welcomeChannel) member.guild.channels.cache.get(cfg.welcomeChannel)
-    ?.send({ embeds: [embed('👋 Welcome!', `Welcome <@${member.id}> to **${member.guild.name}**! Use /link to connect your TikTok.`)] }).catch(() => {})
+  updateCounters(member.guild)
+  if (cfg.welcomeChannel) {
+    const ch = member.guild.channels.cache.get(cfg.welcomeChannel)
+    const count = member.guild.memberCount
+    const text = (cfg.welcomeMessage || 'Welcome {user} to **{server}**! You’re our **{count}th** member. 🎉\nUse `/link` to connect your TikTok and grab your points.')
+      .replace(/{user}/g, `<@${member.id}>`).replace(/{username}/g, member.user.username)
+      .replace(/{server}/g, member.guild.name).replace(/{count}/g, count)
+    const e = new EmbedBuilder().setColor(0x00e5a0)
+      .setAuthor({ name: `${member.user.username} just joined`, iconURL: member.user.displayAvatarURL() })
+      .setTitle('👋 Welcome!')
+      .setDescription(text)
+      .setThumbnail(member.user.displayAvatarURL({ size: 256 }))
+      .addFields(
+        { name: '📊 Member', value: `#${count}`, inline: true },
+        { name: '📅 Account age', value: `<t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`, inline: true },
+      )
+      .setFooter({ text: member.guild.name }).setTimestamp()
+    ch?.send({ content: `<@${member.id}>`, embeds: [e] }).catch(() => {})
+  }
+}
+function onMemberRemove(member) { updateCounters(member.guild) }
+
+// ── Live member-count channels ──
+const _counterTimers = new Map() // guildId -> debounce timer
+function updateCounters(guild) {
+  const c = store.getConfig(guild.id).counters
+  if (!c) return
+  clearTimeout(_counterTimers.get(guild.id))
+  _counterTimers.set(guild.id, setTimeout(async () => {
+    try {
+      let bots = guild.members.cache.filter(m => m.user.bot).size
+      try { const all = await guild.members.fetch(); bots = all.filter(m => m.user.bot).size } catch {}
+      const total = guild.memberCount, boosts = guild.premiumSubscriptionCount || 0
+      const set = async (id, name) => { if (!id) return; const ch = guild.channels.cache.get(id); if (ch) await ch.setName(name).catch(() => {}) }
+      await set(c.members, `👥 Members: ${total}`)
+      await set(c.humans, `🧑 Humans: ${total - bots}`)
+      await set(c.boosts, `🚀 Boosts: ${boosts}`)
+    } catch {}
+  }, 4000)) // debounce — Discord rate-limits channel renames (~2 / 10min)
+}
+async function setupCounters(guild) {
+  const cat = await guild.channels.create({
+    name: '📊 Server Stats', type: ChannelType.GuildCategory,
+    permissionOverwrites: [{ id: guild.id, deny: [PermissionFlagsBits.Connect] }],
+  })
+  const mk = name => guild.channels.create({
+    name, type: ChannelType.GuildVoice, parent: cat.id,
+    permissionOverwrites: [{ id: guild.id, deny: [PermissionFlagsBits.Connect] }],
+  })
+  const members = await mk(`👥 Members: ${guild.memberCount}`)
+  const humans = await mk('🧑 Humans: …')
+  const boosts = await mk('🚀 Boosts: …')
+  store.setConfig(guild.id, { counters: { members: members.id, humans: humans.id, boosts: boosts.id } })
+  updateCounters(guild)
 }
 
 // DM users when their TikTok link is confirmed (fired from tiktok.js via bus)
@@ -589,11 +650,14 @@ async function startBot(cfg) {
   client.on('interactionCreate', handleInteraction)
   client.on('messageCreate', onMessage)
   client.on('guildMemberAdd', onMemberAdd)
+  client.on('guildMemberRemove', onMemberRemove)
   client.once('ready', async () => {
     console.log(`[bot] logged in as ${client.user.tag}`)
     client.user.setActivity('TikTok LIVE 🎰', { type: 3 })
     bus.emit('status', { discord: true, tag: client.user.tag })
     try { await registerCommands() } catch (e) { console.error('[bot] register failed', e.message) }
+    client.guilds.cache.forEach(g => updateCounters(g))
+    setInterval(() => client.guilds.cache.forEach(g => updateCounters(g)), 10 * 60 * 1000)
   })
   await client.login(CFG.botToken)
   return client
