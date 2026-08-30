@@ -218,6 +218,7 @@ function buildCommands() {
       .addChannelOption(o => o.setName('welcome_channel').setDescription('Welcome messages channel'))
       .addStringOption(o => o.setName('welcome_message').setDescription('Welcome text — use {user} {username} {server} {count}'))
       .addRoleOption(o => o.setName('autorole').setDescription('Role for new members'))
+      .addRoleOption(o => o.setName('support_role').setDescription('Role allowed to use staff commands'))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('counters').setDescription('Create live member-count channels (📊 Server Stats)')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -422,6 +423,25 @@ async function handleSlotsButton(i) {
   return spinSlots(i, true, rawAmount)
 }
 
+// ── Staff permission gate ──
+const STAFF_COMMANDS = new Set([
+  'lock', 'unlock', 'lockdown', 'slowmode', 'nick', 'addrole', 'removerole',
+  'unban', 'unmute', 'say', 'kick', 'ban', 'timeout', 'purge', 'warn', 'warnings',
+  'clearwarns', 'announce', 'counters', 'config', 'addpoints',
+])
+function canStaff(i) {
+  if (!i.guild || !i.member) return false
+  if (i.user.id === i.guild.ownerId) return true
+  try { if (i.member.permissions.has(PermissionFlagsBits.Administrator)) return true } catch {}
+  const supportRole = store.getConfig(i.guildId).supportRole
+  const roles = i.member.roles?.cache
+  if (!roles) return false
+  if (supportRole && roles.has(supportRole)) return true
+  // fallback if no support role is configured yet
+  if (!supportRole && roles.some(r => /support|staff|moderator|admin/i.test(r.name))) return true
+  return false
+}
+
 async function handleInteraction(i) {
   if (i.isButton()) {
     if (i.customId.startsWith('bj_')) return handleBlackjackButton(i).catch(e => console.error('[bj]', e))
@@ -436,6 +456,10 @@ async function handleInteraction(i) {
   }
   if (!i.isChatInputCommand()) return
   const uid = i.user.id
+  // Staff-only gate: server owner or the configured Support role (admins included).
+  if (STAFF_COMMANDS.has(i.commandName) && !canStaff(i)) {
+    return i.reply({ content: '🚫 Only the server owner and staff (Support role) can use this command.', ephemeral: true })
+  }
   try {
     switch (i.commandName) {
       case 'balance': { const t = i.options.getUser('user') || i.user; return i.reply({ embeds: [embed(`${t.username}'s wallet`, fmt(store.getBalance(t.id)))] }) }
@@ -637,6 +661,7 @@ async function handleInteraction(i) {
         const wc = i.options.getChannel('welcome_channel'); if (wc) patch.welcomeChannel = wc.id
         const wm = i.options.getString('welcome_message'); if (wm) patch.welcomeMessage = wm
         const ar = i.options.getRole('autorole'); if (ar) patch.autorole = ar.id
+        const sr = i.options.getRole('support_role'); if (sr) patch.supportRole = sr.id
         if (!Object.keys(patch).length) { const c = store.getConfig(i.guildId); return i.reply({ embeds: [embed('⚙️ Config', `Level-up: ${c.levelupChannel?`<#${c.levelupChannel}>`:'—'}\nWelcome: ${c.welcomeChannel?`<#${c.welcomeChannel}>`:'—'}\nWelcome msg: ${c.welcomeMessage?'custom':'default'}\nAutorole: ${c.autorole?`<@&${c.autorole}>`:'—'}\nCounters: ${c.counters?'✅ set up':'—'}`)], ephemeral: true }) }
         store.setConfig(i.guildId, patch); return i.reply({ embeds: [embed('✅ Config updated', Object.keys(patch).join(', '))], ephemeral: true })
       }
