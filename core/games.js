@@ -90,6 +90,28 @@ function playHigherLower(guess, amount) {
   return { a, b, guess, win, payout, net: payout - amount }
 }
 
+// ── Plinko ────────────────────────────────────────────────────────────────────
+// Ball drops through `rows` peg rows, bouncing L/R, landing in one of rows+1 buckets.
+const PLINKO = {
+  8:  { low:[5.6,2.1,1.1,1,0.5,1,1.1,2.1,5.6], medium:[13,3,1.3,0.7,0.4,0.7,1.3,3,13], high:[29,4,1.5,0.3,0.2,0.3,1.5,4,29] },
+  12: { low:[10,3,1.6,1.4,1.1,1,0.5,1,1.1,1.4,1.6,3,10], medium:[24,5,3,1.5,1,0.5,0.3,0.5,1,1.5,3,5,24], high:[58,11,4,2,1.1,0.3,0.2,0.3,1.1,2,4,11,58] },
+  16: { low:[16,9,2,1.4,1.4,1.2,1.1,1,0.5,1,1.1,1.2,1.4,1.4,2,9,16], medium:[110,41,10,5,3,1.5,1,0.5,0.3,0.5,1,1.5,3,5,10,41,110], high:[1000,130,26,9,4,2,0.2,0.2,0.2,0.2,0.2,2,4,9,26,130,1000] },
+}
+function plinkoTable(rows, risk) {
+  const r = PLINKO[rows] ? rows : 16
+  return (PLINKO[r][risk] || PLINKO[r].medium)
+}
+function playPlinko(rows, risk, amount) {
+  rows = PLINKO[rows] ? rows : 16
+  const table = plinkoTable(rows, risk)
+  const path = []
+  let index = 0
+  for (let i = 0; i < rows; i++) { const right = Math.random() < 0.5 ? 0 : 1; path.push(right); index += right }
+  const mult = table[index]
+  const payout = Math.floor(amount * mult)
+  return { path, index, mult, payout, net: payout - amount, rows, risk, table }
+}
+
 // ── Blackjack helpers (stateful game managed by the bot) ──────────────────────
 const SUITS = ['♠','♥','♦','♣']
 function drawCard() {
@@ -114,6 +136,6 @@ function isBlackjack(cards) { return cards.length === 2 && handValue(cards) === 
 
 module.exports = {
   rouletteColor, playRoulette, playCoinflip, playDice, playSlots,
-  playCrash, playCups, playRace, playHigherLower,
+  playCrash, playCups, playRace, playHigherLower, playPlinko, plinkoTable,
   drawCard, cardLabel, handValue, handStr, isBlackjack, HORSES,
 }

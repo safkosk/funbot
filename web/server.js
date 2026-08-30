@@ -107,6 +107,19 @@ async function api(req, res, pathname) {
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
   }
 
+  if (pathname === '/api/plinko' && req.method === 'POST') {
+    const { rows, risk, amount } = await body(req)
+    const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
+    store.addPoints(uid, -c.amt)
+    const r = games.playPlinko(Number(rows) || 16, risk || 'medium', c.amt)
+    if (r.payout) store.addPoints(uid, r.payout)
+    return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
+  }
+  if (pathname === '/api/plinko/table') {
+    const url = new URL(req.url, 'http://localhost')
+    return send(res, 200, { table: games.plinkoTable(Number(url.searchParams.get('rows')) || 16, url.searchParams.get('risk') || 'medium') })
+  }
+
   // ── Blackjack (stateful) ──
   if (pathname === '/api/bj/start' && req.method === 'POST') {
     const { amount } = await body(req)

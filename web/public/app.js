@@ -4,18 +4,20 @@ const $$ = s => [...document.querySelectorAll(s)]
 let TOKEN = localStorage.getItem('fc_token') || ''
 const wait = ms => new Promise(r => setTimeout(r, ms))
 
+// [id, cover emoji, name, glow, provider, badge, rtp]
 const GAMES = [
-  ['roulette','🎡','Roulette','#00e5a0','up to 36×'],
-  ['slots','🎰','Slots','#ffcc4d','up to 50×'],
-  ['crash','🚀','Crash','#ff5c8a','cash out in time'],
-  ['blackjack','🃏','Blackjack','#7c5cff','beat the dealer'],
-  ['coinflip','🪙','Coinflip','#ffcc4d','double or nothing'],
-  ['dice','🎲','Dice','#00e5a0','win 6×'],
-  ['cups','🥤','Cups','#ff5c8a','find the ball · 3×'],
-  ['dostihy','🏇','Dostihy','#7c5cff','horse race · ≈4×'],
-  ['higherlower','🔼','Higher/Lower','#00e5a0','2×'],
+  ['plinko','🔻','Plinko','#00b3ff','FunBot Originals','NEW',99],
+  ['crash','🚀','Crash','#ff5c8a','FunBot Originals','HOT',99],
+  ['roulette','🎡','Roulette','#e63b5e','European','HOT',97],
+  ['slots','🎰','Slots','#ffcc4d','Classic',null,96],
+  ['blackjack','🃏','Blackjack','#7c5cff','Table',null,99],
+  ['dostihy','🏇','Dostihy','#34d17f','Racing',null,96],
+  ['cups','🥤','Cups','#ff5c8a','Arcade',null,97],
+  ['dice','🎲','Dice','#00e5a0','Arcade',null,98],
+  ['coinflip','🪙','Coinflip','#ffcc4d','Arcade',null,98],
+  ['higherlower','🔼','Higher / Lower','#00b3ff','Cards',null,98],
 ]
-const AMTKEY = { rl:'roulette', sl:'slots', cr:'crash', bj:'blackjack', cf:'coinflip', dc:'dice', cp:'cups', dt:'dostihy', hl:'higherlower' }
+const AMTKEY = { rl:'roulette', sl:'slots', cr:'crash', bj:'blackjack', cf:'coinflip', dc:'dice', cp:'cups', dt:'dostihy', hl:'higherlower', pk:'plinko' }
 const AMT = {}; Object.values(AMTKEY).forEach(g => AMT[g] = '100')
 const amt = g => AMT[g]
 
@@ -39,13 +41,17 @@ function showApp() { $('#login').classList.add('hidden'); $('#app').classList.re
 
 // ── lobby + nav ──
 function buildLobby() {
-  $('#games').innerHTML = GAMES.map(([id,ico,name,glow,sub]) =>
-    `<div class="game-card" data-game="${id}" style="--glow:${glow}"><div class="gc-ico">${ico}</div><div class="gc-name">${name}</div><div class="muted">${sub}</div></div>`).join('')
+  $('#games').innerHTML = GAMES.map(([id,ico,name,glow,prov,badge,rtp]) =>
+    `<div class="game-card" data-game="${id}" style="--glow:${glow}">
+       ${badge ? `<span class="badge" style="background:${glow}">${badge}</span>` : ''}
+       <div class="cover">${ico}</div>
+       <div class="foot"><div class="gc-name">${name}</div><div class="gc-sub"><span>${prov}</span><span class="gc-rtp">RTP ${rtp}%</span></div></div>
+     </div>`).join('')
   $$('.game-card').forEach(c => c.onclick = () => openView(c.dataset.game))
 }
 $$('.back').forEach(b => b.onclick = () => openView('lobby'))
 $('#home-brand').onclick = () => openView('lobby')
-function openView(id) { $$('.view').forEach(v => v.classList.remove('active')); $('#' + id).classList.add('active'); if (id === 'crash') drawCrash([[0,1]], 2, false) }
+function openView(id) { $$('.view').forEach(v => v.classList.remove('active')); $('#' + id).classList.add('active'); if (id === 'crash') drawCrash([[0,1]], 2, false); if (id === 'plinko') pkInit() }
 
 // ── amount selectors ──
 function buildAmounts() {
@@ -211,5 +217,77 @@ async function playHL(guess){ if(hlBusy)return;hlBusy=true;$('#hl-result').class
     $('#hl-result').className='result '+(r.win?'win':'lose');$('#hl-result').textContent=r.win?`${r.a} → ${r.b} — Correct! +${r.net.toLocaleString()}`:`${r.a} → ${r.b} — lost ${r.amount.toLocaleString()}`
     setBal(r.balance);hlBusy=false}catch(e){$('#hl-result').textContent=e.message;hlBusy=false} }
 
+// ════ PLINKO ════
+let pkBusy = false, pkCtx, pkTable = []
+const pkRows = () => parseInt($('#pk-rows').value) || 16
+const pkRisk = () => $('#pk-risk').value || 'medium'
+function bucketColor(m) { return m >= 10 ? '#ffd54a' : m >= 3 ? '#ffb020' : m >= 1 ? '#7bd945' : '#3a9d55' }
+let pkWired = false
+async function pkInit() {
+  pkCtx = $('#plinkoCanvas').getContext('2d')
+  if (!pkWired) {
+    pkWired = true
+    $('#pk-rows').onchange = () => { pkLoadTable(); pkDrawBoard(null) }
+    $('#pk-risk').onchange = () => { pkLoadTable(); pkDrawBoard(null) }
+    $('#pk-drop').onclick = pkDrop
+  }
+  await pkLoadTable(); pkDrawBoard(null)
+}
+async function pkLoadTable() {
+  try { const r = await api(`/api/plinko/table?rows=${pkRows()}&risk=${pkRisk()}`); pkTable = r.table } catch { pkTable = [] }
+  renderBuckets()
+}
+function renderBuckets() {
+  $('#plinko-buckets').innerHTML = pkTable.map((m, i) => `<div class="bk" data-i="${i}" style="background:${bucketColor(m)}">${m}×</div>`).join('')
+}
+function pkGeom() {
+  const cv = $('#plinkoCanvas'), W = cv.width, H = cv.height, R = pkRows()
+  const m = 18, top = 22, bottom = H - 20, rowH = (bottom - top) / R, bucketW = (W - 2 * m) / (R + 1)
+  const xAt = col => m + (col + 0.5) * bucketW, yAt = r => top + r * rowH
+  return { W, H, R, m, top, rowH, bucketW, xAt, yAt }
+}
+function pkDrawBoard(ball) {
+  const g = pkGeom(), c = pkCtx
+  c.clearRect(0, 0, g.W, g.H)
+  c.fillStyle = '#cdd6e6'
+  for (let r = 0; r < g.R; r++) {
+    const start = g.R / 2 - r / 2
+    for (let k = 0; k <= r; k++) { c.beginPath(); c.arc(g.xAt(start + k), g.yAt(r), 3, 0, Math.PI * 2); c.fill() }
+  }
+  if (ball) { c.beginPath(); c.arc(ball.x, ball.y, 7, 0, Math.PI * 2); c.fillStyle = '#ffd54a'; c.shadowColor = '#ffd54a'; c.shadowBlur = 12; c.fill(); c.shadowBlur = 0 }
+}
+async function pkDrop() {
+  if (pkBusy) return; pkBusy = true
+  $('#pk-result').className = 'result'; $('#pk-result').textContent = ''
+  $$('#plinko-buckets .bk').forEach(b => b.classList.remove('hit'))
+  try {
+    const r = await api('/api/plinko', { rows: pkRows(), risk: pkRisk(), amount: amt('plinko') })
+    pkTable = r.table; renderBuckets()
+    const g = pkGeom()
+    const cols = [g.R / 2]
+    for (let i = 0; i < r.rows; i++) cols.push(cols[i] + (r.path[i] ? 0.5 : -0.5))
+    let seg = 0
+    function step() {
+      const t0 = performance.now(), dur = 90
+      const from = cols[seg], to = cols[seg + 1], y0 = g.yAt(seg), y1 = g.yAt(seg + 1)
+      function frame(t) {
+        const p = Math.min(1, (t - t0) / dur)
+        const x = g.xAt(from + (to - from) * p), y = y0 + (y1 - y0) * p - Math.sin(p * Math.PI) * 6
+        pkDrawBoard({ x, y })
+        if (p < 1) requestAnimationFrame(frame)
+        else if (++seg < r.rows) step()
+        else pkFinish(r)
+      }
+      requestAnimationFrame(frame)
+    }
+    step()
+  } catch (e) { $('#pk-result').textContent = e.message; pkBusy = false }
+}
+function pkFinish(r) {
+  const bk = $(`#plinko-buckets .bk[data-i="${r.index}"]`); if (bk) bk.classList.add('hit')
+  $('#pk-result').className = 'result ' + (r.net > 0 ? 'win' : 'lose')
+  $('#pk-result').textContent = `${r.mult}× — ${r.net >= 0 ? `Won +${r.net.toLocaleString()}` : `Lost ${(-r.net).toLocaleString()}`}`
+  setBal(r.balance); pkBusy = false
+}
 // ── boot ──
 if (TOKEN) api('/api/me').then(r => { setBal(r.balance); showApp() }).catch(() => localStorage.removeItem('fc_token'))

@@ -116,6 +116,24 @@
     <div class="panel"><div class="amount-row" data-amt-for="dt"></div><div class="bet-row" id="dt-bets"></div></div>
   </section>
 
+  <!-- PLINKO -->
+  <section id="plinko" class="view game-view">
+    <button class="back">← Lobby</button><h2 class="ttl">🔻 Plinko</h2>
+    <div class="stage"><div class="plinko-wrap">
+      <canvas id="plinkoCanvas" width="520" height="440"></canvas>
+      <div id="plinko-buckets" class="buckets"></div>
+    </div></div>
+    <div id="pk-result" class="result"></div>
+    <div class="panel">
+      <div class="amount-row" data-amt-for="pk"></div>
+      <div class="plinko-opts">
+        <div class="opt"><label>Risk</label><select id="pk-risk"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></div>
+        <div class="opt"><label>Rows</label><select id="pk-rows"><option>8</option><option>12</option><option selected>16</option></select></div>
+      </div>
+      <button id="pk-drop" class="btn primary big">Drop ball 🔻</button>
+    </div>
+  </section>
+
   <!-- HIGHER / LOWER -->
   <section id="higherlower" class="view game-view">
     <button class="back">← Lobby</button><h2 class="ttl">🔼 Higher / Lower</h2>
