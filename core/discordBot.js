@@ -171,6 +171,11 @@ function buildCommands() {
       .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
       .addIntegerOption(o => o.setName('amount').setDescription('Amount (+/-)').setRequired(true))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('announce').setDescription('Post a styled announcement embed')
+      .addStringOption(o => o.setName('message').setDescription('Announcement text (use \\n for new lines)').setRequired(true))
+      .addChannelOption(o => o.setName('channel').setDescription('Channel to post in (default: here)'))
+      .addBooleanOption(o => o.setName('ping').setDescription('Ping @everyone'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('config').setDescription('Configure this server')
       .addChannelOption(o => o.setName('levelup_channel').setDescription('Level-up messages channel'))
       .addChannelOption(o => o.setName('welcome_channel').setDescription('Welcome messages channel'))
@@ -479,6 +484,13 @@ async function handleInteraction(i) {
         const r = games.playHigherLower(guess, amount)
         if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Higher/Lower', r.net, store.getBalance(uid)) }
         return i.reply({ embeds: [embed('🔼 Higher / Lower', `First card: **${r.a}**\nYou guessed **${guess}**\nNext card: **${r.b}**\n\n${r.win ? `🎉 **Correct!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
+      }
+      case 'announce': {
+        const msg = i.options.getString('message').replace(/\\n/g, '\n')
+        const ch = i.options.getChannel('channel') || i.channel
+        const ping = i.options.getBoolean('ping')
+        await ch.send({ content: ping ? '@everyone' : undefined, embeds: [embed('📢 Announcement', msg, 0x00e5a0)] })
+        return i.reply({ content: `Posted in <#${ch.id}> ✓`, ephemeral: true })
       }
       case 'casino':
         return i.reply({ embeds: [embed('🎰 Casino', 'Choose a game:')], components: casinoRows(uid) })
