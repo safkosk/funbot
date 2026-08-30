@@ -222,6 +222,8 @@ function buildCommands() {
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('counters').setDescription('Create live member-count channels (📊 Server Stats)')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('testwelcome').setDescription('Preview the welcome message (posts it as if you just joined)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
   ].map(c => c.toJSON())
 }
 
@@ -427,7 +429,7 @@ async function handleSlotsButton(i) {
 const STAFF_COMMANDS = new Set([
   'lock', 'unlock', 'lockdown', 'slowmode', 'nick', 'addrole', 'removerole',
   'unban', 'unmute', 'say', 'kick', 'ban', 'timeout', 'purge', 'warn', 'warnings',
-  'clearwarns', 'announce', 'counters', 'config', 'addpoints',
+  'clearwarns', 'announce', 'counters', 'config', 'addpoints', 'testwelcome',
 ])
 function canStaff(i) {
   if (!i.guild || !i.member) return false
@@ -653,6 +655,13 @@ async function handleInteraction(i) {
         await ch.send(msg).catch(() => null)
         return i.reply({ content: `Sent in <#${ch.id}> ✓`, ephemeral: true })
       }
+      case 'testwelcome': {
+        const cfg = store.getConfig(i.guildId)
+        const target = cfg.welcomeChannel ? i.guild.channels.cache.get(cfg.welcomeChannel) : i.channel
+        if (!target) return i.reply({ content: 'Welcome channel not found — set one with `/config welcome_channel:#ch`.', ephemeral: true })
+        await target.send(buildWelcome(i.member)).catch(() => null)
+        return i.reply({ content: `✅ Test welcome posted in <#${target.id}>${cfg.welcomeChannel ? '' : ' (no welcome channel set — used here)'}.`, ephemeral: true })
+      }
       case 'warn': { const u = i.options.getUser('user'), reason = i.options.getString('reason'), c = store.addWarn(u.id, uid, reason); u.send(`⚠️ Warned in **${i.guild.name}**: ${reason}`).catch(() => null); return i.reply({ embeds: [embed('⚠️ Warned', `<@${u.id}> — ${reason}\nTotal: **${c}**`, 0xf0a020)] }) }
       case 'addpoints': { const u = i.options.getUser('user'), amount = i.options.getInteger('amount'), b = store.addPoints(u.id, amount); return i.reply({ embeds: [embed('🛠️ Balance adjusted', `<@${u.id}> ${amount>=0?'+':''}${amount}\nNew: ${fmt(b)}`)] }) }
       case 'config': {
@@ -690,27 +699,31 @@ function onMessage(msg) {
   }
 }
 
+function buildWelcome(member) {
+  const cfg = store.getConfig(member.guild.id)
+  const count = member.guild.memberCount
+  const text = (cfg.welcomeMessage || 'Welcome {user} to **{server}**! You’re our **{count}th** member. 🎉\nUse `/link` to connect your TikTok and grab your points.')
+    .replace(/{user}/g, `<@${member.id}>`).replace(/{username}/g, member.user.username)
+    .replace(/{server}/g, member.guild.name).replace(/{count}/g, count)
+  const e = new EmbedBuilder().setColor(0x00e5a0)
+    .setAuthor({ name: `${member.user.username} just joined`, iconURL: member.user.displayAvatarURL() })
+    .setTitle('👋 Welcome!')
+    .setDescription(text)
+    .setThumbnail(member.user.displayAvatarURL({ size: 256 }))
+    .addFields(
+      { name: '📊 Member', value: `#${count}`, inline: true },
+      { name: '📅 Account age', value: `<t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`, inline: true },
+    )
+    .setFooter({ text: member.guild.name }).setTimestamp()
+  return { content: `<@${member.id}>`, embeds: [e] }
+}
 function onMemberAdd(member) {
   const cfg = store.getConfig(member.guild.id)
   if (cfg.autorole) member.roles.add(cfg.autorole).catch(() => {})
   updateCounters(member.guild)
   if (cfg.welcomeChannel) {
     const ch = member.guild.channels.cache.get(cfg.welcomeChannel)
-    const count = member.guild.memberCount
-    const text = (cfg.welcomeMessage || 'Welcome {user} to **{server}**! You’re our **{count}th** member. 🎉\nUse `/link` to connect your TikTok and grab your points.')
-      .replace(/{user}/g, `<@${member.id}>`).replace(/{username}/g, member.user.username)
-      .replace(/{server}/g, member.guild.name).replace(/{count}/g, count)
-    const e = new EmbedBuilder().setColor(0x00e5a0)
-      .setAuthor({ name: `${member.user.username} just joined`, iconURL: member.user.displayAvatarURL() })
-      .setTitle('👋 Welcome!')
-      .setDescription(text)
-      .setThumbnail(member.user.displayAvatarURL({ size: 256 }))
-      .addFields(
-        { name: '📊 Member', value: `#${count}`, inline: true },
-        { name: '📅 Account age', value: `<t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`, inline: true },
-      )
-      .setFooter({ text: member.guild.name }).setTimestamp()
-    ch?.send({ content: `<@${member.id}>`, embeds: [e] }).catch(() => {})
+    ch?.send(buildWelcome(member)).catch(() => {})
   }
 }
 function onMemberRemove(member) { updateCounters(member.guild) }
