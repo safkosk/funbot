@@ -618,6 +618,11 @@ function updateCounters(guild) {
   }, 4000)) // debounce — Discord rate-limits channel renames (~2 / 10min)
 }
 async function setupCounters(guild) {
+  // Compute correct values up front so channels are created with final names
+  // (Discord rate-limits renames, so avoid an immediate rename).
+  let bots = 0
+  try { const all = await guild.members.fetch(); bots = all.filter(m => m.user.bot).size } catch {}
+  const total = guild.memberCount, boosts = guild.premiumSubscriptionCount || 0
   const cat = await guild.channels.create({
     name: '📊 Server Stats', type: ChannelType.GuildCategory,
     permissionOverwrites: [{ id: guild.id, deny: [PermissionFlagsBits.Connect] }],
@@ -626,11 +631,10 @@ async function setupCounters(guild) {
     name, type: ChannelType.GuildVoice, parent: cat.id,
     permissionOverwrites: [{ id: guild.id, deny: [PermissionFlagsBits.Connect] }],
   })
-  const members = await mk(`👥 Members: ${guild.memberCount}`)
-  const humans = await mk('🧑 Humans: …')
-  const boosts = await mk('🚀 Boosts: …')
-  store.setConfig(guild.id, { counters: { members: members.id, humans: humans.id, boosts: boosts.id } })
-  updateCounters(guild)
+  const membersCh = await mk(`👥 Members: ${total}`)
+  const humansCh = await mk(`🧑 Humans: ${bots ? total - bots : total}`)
+  const boostsCh = await mk(`🚀 Boosts: ${boosts}`)
+  store.setConfig(guild.id, { counters: { members: membersCh.id, humans: humansCh.id, boosts: boostsCh.id } })
 }
 
 // DM users when their TikTok link is confirmed (fired from tiktok.js via bus)
