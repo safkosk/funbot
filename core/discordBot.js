@@ -163,6 +163,43 @@ function buildCommands() {
     new SlashCommandBuilder().setName('purge').setDescription('Delete N messages')
       .addIntegerOption(o => o.setName('amount').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100))
       .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
+    new SlashCommandBuilder().setName('lock').setDescription('Lock a channel (nobody can send)')
+      .addChannelOption(o => o.setName('channel').setDescription('Channel (default: here)'))
+      .addStringOption(o => o.setName('reason').setDescription('Reason'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+    new SlashCommandBuilder().setName('unlock').setDescription('Unlock a channel')
+      .addChannelOption(o => o.setName('channel').setDescription('Channel (default: here)'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+    new SlashCommandBuilder().setName('lockdown').setDescription('Lock or unlock EVERY text channel')
+      .addStringOption(o => o.setName('mode').setDescription('on = lock all, off = unlock all').setRequired(true)
+        .addChoices({ name: 'on', value: 'on' }, { name: 'off', value: 'off' }))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('slowmode').setDescription('Set channel slowmode')
+      .addIntegerOption(o => o.setName('seconds').setDescription('0-21600 (0 = off)').setRequired(true).setMinValue(0).setMaxValue(21600))
+      .addChannelOption(o => o.setName('channel').setDescription('Channel (default: here)'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+    new SlashCommandBuilder().setName('nick').setDescription('Change a member\'s nickname')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addStringOption(o => o.setName('nickname').setDescription('New nickname (empty to reset)'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageNicknames),
+    new SlashCommandBuilder().setName('addrole').setDescription('Give a role to a member')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addRoleOption(o => o.setName('role').setDescription('Role').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles),
+    new SlashCommandBuilder().setName('removerole').setDescription('Remove a role from a member')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addRoleOption(o => o.setName('role').setDescription('Role').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles),
+    new SlashCommandBuilder().setName('unban').setDescription('Unban a user by ID')
+      .addStringOption(o => o.setName('userid').setDescription('User ID').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
+    new SlashCommandBuilder().setName('unmute').setDescription('Remove a member\'s timeout')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
+    new SlashCommandBuilder().setName('say').setDescription('Make the bot say something')
+      .addStringOption(o => o.setName('message').setDescription('Message').setRequired(true))
+      .addChannelOption(o => o.setName('channel').setDescription('Channel (default: here)'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
     new SlashCommandBuilder().setName('warn').setDescription('Warn a member')
       .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
       .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(true))
@@ -538,6 +575,60 @@ async function handleInteraction(i) {
       case 'ban': { const u = i.options.getUser('user'), reason = i.options.getString('reason') || 'No reason'; await i.guild.members.ban(u.id, { reason }).catch(() => null); return i.reply({ embeds: [embed('🔨 Banned', `<@${u.id}> — ${reason}`, 0xe74c3c)] }) }
       case 'timeout': { const t = i.options.getMember('user'), min = i.options.getInteger('minutes'), reason = i.options.getString('reason') || 'No reason'; if (!t?.moderatable) return i.reply({ content: 'Can\'t timeout that user.', ephemeral: true }); await t.timeout(min*60000, reason); return i.reply({ embeds: [embed('🔇 Timed out', `<@${t.id}> for **${min}m** — ${reason}`, 0xf0a020)] }) }
       case 'purge': { const n = i.options.getInteger('amount'), d = await i.channel.bulkDelete(n, true).catch(() => null); return i.reply({ content: `🧹 Deleted **${d?.size || 0}** messages.`, ephemeral: true }) }
+      case 'lock': {
+        const ch = i.options.getChannel('channel') || i.channel, reason = i.options.getString('reason')
+        await ch.permissionOverwrites.edit(i.guild.roles.everyone, { SendMessages: false }).catch(() => null)
+        return i.reply({ embeds: [embed('🔒 Locked', `<#${ch.id}> is locked.${reason ? `\n${reason}` : ''}`, 0xf0a020)] })
+      }
+      case 'unlock': {
+        const ch = i.options.getChannel('channel') || i.channel
+        await ch.permissionOverwrites.edit(i.guild.roles.everyone, { SendMessages: null }).catch(() => null)
+        return i.reply({ embeds: [embed('🔓 Unlocked', `<#${ch.id}> is unlocked.`, 0x2ecc71)] })
+      }
+      case 'lockdown': {
+        const on = i.options.getString('mode') === 'on'
+        await i.reply({ content: `${on ? '🔒 Locking' : '🔓 Unlocking'} all text channels…`, ephemeral: true })
+        const chans = i.guild.channels.cache.filter(c => c.type === 0)
+        let n = 0
+        for (const ch of chans.values()) { await ch.permissionOverwrites.edit(i.guild.roles.everyone, { SendMessages: on ? false : null }).catch(() => null); n++ }
+        return i.editReply(`${on ? '🔒 Locked' : '🔓 Unlocked'} **${n}** channels.`)
+      }
+      case 'slowmode': {
+        const s = i.options.getInteger('seconds'), ch = i.options.getChannel('channel') || i.channel
+        await ch.setRateLimitPerUser(s).catch(() => null)
+        return i.reply({ embeds: [embed('🐌 Slowmode', s ? `<#${ch.id}> → **${s}s** between messages.` : `Slowmode off in <#${ch.id}>.`)] })
+      }
+      case 'nick': {
+        const m = i.options.getMember('user'), name = i.options.getString('nickname') || null
+        if (!m?.manageable) return i.reply({ content: 'I can\'t change that user\'s nickname.', ephemeral: true })
+        await m.setNickname(name).catch(() => null)
+        return i.reply({ embeds: [embed('✏️ Nickname', `<@${m.id}> → ${name ? `**${name}**` : 'reset'}`)] })
+      }
+      case 'addrole': {
+        const m = i.options.getMember('user'), role = i.options.getRole('role')
+        await m.roles.add(role).catch(() => null)
+        return i.reply({ embeds: [embed('✅ Role added', `<@&${role.id}> → <@${m.id}>`)] })
+      }
+      case 'removerole': {
+        const m = i.options.getMember('user'), role = i.options.getRole('role')
+        await m.roles.remove(role).catch(() => null)
+        return i.reply({ embeds: [embed('➖ Role removed', `<@&${role.id}> from <@${m.id}>`, 0xf0a020)] })
+      }
+      case 'unban': {
+        const id = i.options.getString('userid')
+        await i.guild.members.unban(id).catch(() => null)
+        return i.reply({ embeds: [embed('♻️ Unbanned', `<@${id}> (\`${id}\`)`, 0x2ecc71)] })
+      }
+      case 'unmute': {
+        const m = i.options.getMember('user')
+        await m?.timeout(null).catch(() => null)
+        return i.reply({ embeds: [embed('🔊 Unmuted', `<@${m.id}> timeout removed.`, 0x2ecc71)] })
+      }
+      case 'say': {
+        const msg = i.options.getString('message'), ch = i.options.getChannel('channel') || i.channel
+        await ch.send(msg).catch(() => null)
+        return i.reply({ content: `Sent in <#${ch.id}> ✓`, ephemeral: true })
+      }
       case 'warn': { const u = i.options.getUser('user'), reason = i.options.getString('reason'), c = store.addWarn(u.id, uid, reason); u.send(`⚠️ Warned in **${i.guild.name}**: ${reason}`).catch(() => null); return i.reply({ embeds: [embed('⚠️ Warned', `<@${u.id}> — ${reason}\nTotal: **${c}**`, 0xf0a020)] }) }
       case 'addpoints': { const u = i.options.getUser('user'), amount = i.options.getInteger('amount'), b = store.addPoints(u.id, amount); return i.reply({ embeds: [embed('🛠️ Balance adjusted', `<@${u.id}> ${amount>=0?'+':''}${amount}\nNew: ${fmt(b)}`)] }) }
       case 'config': {
