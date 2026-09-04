@@ -99,6 +99,10 @@ function buildCommands() {
     new SlashCommandBuilder().setName('leaderboard').setDescription(`Top ${currency} holders`),
     new SlashCommandBuilder().setName('topmoney').setDescription(`💰 Richest players (top balances)`),
     new SlashCommandBuilder().setName('wagered').setDescription(`🎲 Biggest bettors (total wagered)`),
+    new SlashCommandBuilder().setName('addwagered').setDescription('Admin: add to a user\'s wagered total (seed past bets)')
+      .addUserOption(o => o.setName('user').setDescription('User').setRequired(true))
+      .addIntegerOption(o => o.setName('amount').setDescription('Amount to add').setRequired(true).setMinValue(1))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('roulette').setDescription('Spin the roulette wheel — pick amount & bet with buttons')
       .addStringOption(o => o.setName('amount').setDescription('Amount, or "all" (or use buttons)'))
       .addStringOption(o => o.setName('bet').setDescription('Optional: bet directly (else use buttons)')
@@ -221,6 +225,7 @@ function buildCommands() {
       .addStringOption(o => o.setName('welcome_message').setDescription('Welcome text — use {user} {username} {server} {count}'))
       .addRoleOption(o => o.setName('autorole').setDescription('Role for new members'))
       .addRoleOption(o => o.setName('support_role').setDescription('Role allowed to use staff commands'))
+      .addChannelOption(o => o.setName('leaderboard_channel').setDescription('Channel for the daily-updating money leaderboard'))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('counters').setDescription('Create live member-count channels (📊 Server Stats)')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -431,7 +436,7 @@ async function handleSlotsButton(i) {
 const STAFF_COMMANDS = new Set([
   'lock', 'unlock', 'lockdown', 'slowmode', 'nick', 'addrole', 'removerole',
   'unban', 'unmute', 'say', 'kick', 'ban', 'timeout', 'purge', 'warn', 'warnings',
-  'clearwarns', 'announce', 'counters', 'config', 'addpoints', 'testwelcome',
+  'clearwarns', 'announce', 'counters', 'config', 'addpoints', 'testwelcome', 'addwagered',
 ])
 function canStaff(i) {
   if (!i.guild || !i.member) return false
@@ -444,6 +449,33 @@ function canStaff(i) {
   // fallback if no support role is configured yet
   if (!supportRole && roles.some(r => /support|staff|moderator|admin/i.test(r.name))) return true
   return false
+}
+
+// ── Leaderboard embeds (used by commands + the daily auto-refresh) ──
+const lbName = r => r.id.startsWith('tt:') ? `🎵 ${store.nameFor(r.id.slice(3))}` : `<@${r.id}>`
+function buildTopMoneyEmbed() {
+  const top = store.topBalances(10)
+  const total = top.reduce((a, r) => a + r.points, 0)
+  const lines = top.length ? top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `\`#${idx+1}\``} ${lbName(r)} — ${fmt(r.points)}`).join('\n') : 'No balances yet.'
+  return new EmbedBuilder().setColor(0xffd54a).setTitle('💰 Richest Players').setDescription(lines).setFooter({ text: `Top 10 hold ${total.toLocaleString()} ${C().currency}` }).setTimestamp()
+}
+function buildWageredEmbed() {
+  const top = store.topWagered(10)
+  const total = top.reduce((a, r) => a + r.wagered, 0)
+  const lines = top.length ? top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `\`#${idx+1}\``} ${lbName(r)} — ${C().cur} **${r.wagered.toLocaleString()}**`).join('\n') : 'Nobody has placed a bet yet.'
+  return new EmbedBuilder().setColor(0x7c5cff).setTitle('🎲 Biggest Bettors — Total Wagered').setDescription(lines).setFooter({ text: `Total wagered by top 10: ${total.toLocaleString()} • updates daily` }).setTimestamp()
+}
+async function postLeaderboards(guild) {
+  const cfg = store.getConfig(guild.id)
+  if (!cfg.leaderboardChannel) return
+  const ch = guild.channels.cache.get(cfg.leaderboardChannel); if (!ch) return
+  const embeds = [buildTopMoneyEmbed(), buildWageredEmbed()]
+  if (cfg.leaderboardMsg) {
+    const m = await ch.messages.fetch(cfg.leaderboardMsg).catch(() => null)
+    if (m) { await m.edit({ embeds }).catch(() => {}); return }
+  }
+  const m = await ch.send({ embeds }).catch(() => null)
+  if (m) store.setConfig(guild.id, { leaderboardMsg: m.id })
 }
 
 async function handleInteraction(i) {
@@ -486,21 +518,12 @@ async function handleInteraction(i) {
         const lines = top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `**${idx+1}.**`} ${r.id.startsWith('tt:') ? `🎵 ${store.nameFor(r.id.slice(3))} (unlinked)` : `<@${r.id}>`} — ${fmt(r.points)}`)
         return i.reply({ embeds: [embed(`🏆 ${C().currency} Leaderboard`, lines.join('\n'))] })
       }
-      case 'topmoney': {
-        const top = store.topBalances(10)
-        if (!top.length) return i.reply('No balances yet.')
-        const nm = r => r.id.startsWith('tt:') ? `🎵 ${store.nameFor(r.id.slice(3))}` : `<@${r.id}>`
-        const total = top.reduce((a, r) => a + r.points, 0)
-        const lines = top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `\`#${idx+1}\``} ${nm(r)} — ${fmt(r.points)}`)
-        return i.reply({ embeds: [new EmbedBuilder().setColor(0xffd54a).setTitle('💰 Richest Players').setDescription(lines.join('\n')).setFooter({ text: `Top 10 hold ${total.toLocaleString()} ${C().currency}` }).setTimestamp()] })
-      }
-      case 'wagered': {
-        const top = store.topWagered(10)
-        if (!top.length) return i.reply('Nobody has placed a bet yet.')
-        const nm = r => r.id.startsWith('tt:') ? `🎵 ${store.nameFor(r.id.slice(3))}` : `<@${r.id}>`
-        const total = top.reduce((a, r) => a + r.wagered, 0)
-        const lines = top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `\`#${idx+1}\``} ${nm(r)} — ${C().cur} **${r.wagered.toLocaleString()}**`)
-        return i.reply({ embeds: [new EmbedBuilder().setColor(0x7c5cff).setTitle('🎲 Biggest Bettors').setDescription(lines.join('\n')).setFooter({ text: `Total wagered by top 10: ${total.toLocaleString()}` }).setTimestamp()] })
+      case 'topmoney': return i.reply({ embeds: [buildTopMoneyEmbed()] })
+      case 'wagered': return i.reply({ embeds: [buildWageredEmbed()] })
+      case 'addwagered': {
+        const u = i.options.getUser('user'), amount = i.options.getInteger('amount')
+        store.recordWager(u.id, amount)
+        return i.reply({ embeds: [embed('🎲 Wagered adjusted', `Added ${C().cur} **${amount.toLocaleString()}** to <@${u.id}>'s wagered total.\nNew total: **${store.getWagered(u.id).toLocaleString()}**`)], ephemeral: true })
       }
       case 'roulette': {
         const rawAmount = i.options.getString('amount'), bet = i.options.getString('bet'), number = i.options.getInteger('number')
@@ -689,8 +712,11 @@ async function handleInteraction(i) {
         const wm = i.options.getString('welcome_message'); if (wm) patch.welcomeMessage = wm
         const ar = i.options.getRole('autorole'); if (ar) patch.autorole = ar.id
         const sr = i.options.getRole('support_role'); if (sr) patch.supportRole = sr.id
+        const lbc = i.options.getChannel('leaderboard_channel'); if (lbc) { patch.leaderboardChannel = lbc.id; patch.leaderboardMsg = null }
         if (!Object.keys(patch).length) { const c = store.getConfig(i.guildId); return i.reply({ embeds: [embed('⚙️ Config', `Level-up: ${c.levelupChannel?`<#${c.levelupChannel}>`:'—'}\nWelcome: ${c.welcomeChannel?`<#${c.welcomeChannel}>`:'—'}\nWelcome msg: ${c.welcomeMessage?'custom':'default'}\nAutorole: ${c.autorole?`<@&${c.autorole}>`:'—'}\nCounters: ${c.counters?'✅ set up':'—'}`)], ephemeral: true }) }
-        store.setConfig(i.guildId, patch); return i.reply({ embeds: [embed('✅ Config updated', Object.keys(patch).join(', '))], ephemeral: true })
+        store.setConfig(i.guildId, patch)
+        if (patch.leaderboardChannel) postLeaderboards(i.guild).catch(() => {})
+        return i.reply({ embeds: [embed('✅ Config updated', Object.keys(patch).filter(k => k !== 'leaderboardMsg').join(', '))], ephemeral: true })
       }
       case 'counters': {
         await i.reply({ content: '⏳ Creating the 📊 Server Stats category…', ephemeral: true })
@@ -809,6 +835,9 @@ async function startBot(cfg) {
     try { await registerCommands() } catch (e) { console.error('[bot] register failed', e.message) }
     client.guilds.cache.forEach(g => updateCounters(g))
     setInterval(() => client.guilds.cache.forEach(g => updateCounters(g)), 10 * 60 * 1000)
+    // Money leaderboard: refresh now + every 24h
+    client.guilds.cache.forEach(g => postLeaderboards(g).catch(() => {}))
+    setInterval(() => client.guilds.cache.forEach(g => postLeaderboards(g).catch(() => {})), 24 * 60 * 60 * 1000)
   })
   await client.login(CFG.botToken)
   return client
