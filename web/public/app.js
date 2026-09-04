@@ -246,7 +246,10 @@ function pkGeom() {
   const xAt = col => m + (col + 0.5) * bucketW, yAt = r => top + r * rowH
   return { W, H, R, m, top, rowH, bucketW, xAt, yAt }
 }
-function pkDrawBoard(ball) {
+// Multiple balls can fall at once (spamable). Each ball animates independently.
+let pkBalls = [], pkLoop = null
+const SEG_MS = 85
+function pkDrawBoard() {
   const g = pkGeom(), c = pkCtx
   c.clearRect(0, 0, g.W, g.H)
   c.fillStyle = '#cdd6e6'
@@ -254,40 +257,46 @@ function pkDrawBoard(ball) {
     const start = g.R / 2 - r / 2
     for (let k = 0; k <= r; k++) { c.beginPath(); c.arc(g.xAt(start + k), g.yAt(r), 3, 0, Math.PI * 2); c.fill() }
   }
-  if (ball) { c.beginPath(); c.arc(ball.x, ball.y, 7, 0, Math.PI * 2); c.fillStyle = '#ffd54a'; c.shadowColor = '#ffd54a'; c.shadowBlur = 12; c.fill(); c.shadowBlur = 0 }
+  for (const b of pkBalls) {
+    if (b.x == null) continue
+    c.beginPath(); c.arc(b.x, b.y, 7, 0, Math.PI * 2); c.fillStyle = '#ffd54a'; c.shadowColor = '#ffd54a'; c.shadowBlur = 12; c.fill(); c.shadowBlur = 0
+  }
+}
+function pkTick(t) {
+  const g = pkGeom()
+  for (const b of pkBalls) {
+    if (b.landed) continue
+    const seg = Math.floor((t - b.t0) / SEG_MS)
+    if (seg >= b.cols.length - 1) {
+      b.x = g.xAt(b.cols[b.cols.length - 1]); b.y = g.yAt(b.cols.length - 1); b.landed = true; b.landedAt = t; pkOnLand(b)
+    } else {
+      const p = ((t - b.t0) - seg * SEG_MS) / SEG_MS, from = b.cols[seg], to = b.cols[seg + 1]
+      b.x = g.xAt(from + (to - from) * p)
+      b.y = g.yAt(seg) + (g.yAt(seg + 1) - g.yAt(seg)) * p - Math.sin(p * Math.PI) * 6
+    }
+  }
+  pkBalls = pkBalls.filter(b => !b.landed || (t - b.landedAt < 350))
+  pkDrawBoard()
+  if (pkBalls.length) pkLoop = requestAnimationFrame(pkTick)
+  else { pkLoop = null; pkDrawBoard() }
+}
+function pkOnLand(b) {
+  const r = b.result
+  const bk = $(`#plinko-buckets .bk[data-i="${r.index}"]`)
+  if (bk) { bk.classList.add('hit'); setTimeout(() => bk.classList.remove('hit'), 450) }
+  $('#pk-result').className = 'result ' + (r.net > 0 ? 'win' : 'lose')
+  $('#pk-result').textContent = `${r.mult}× — ${r.net >= 0 ? `Won +${r.net.toLocaleString()}` : `Lost ${(-r.net).toLocaleString()}`}`
+  setBal(r.balance)
 }
 async function pkDrop() {
-  if (pkBusy) return; pkBusy = true
-  $('#pk-result').className = 'result'; $('#pk-result').textContent = ''
-  $$('#plinko-buckets .bk').forEach(b => b.classList.remove('hit'))
   try {
     const r = await api('/api/plinko', { rows: pkRows(), risk: pkRisk(), amount: amt('plinko') })
     pkTable = r.table; renderBuckets()
-    const g = pkGeom()
-    const cols = [g.R / 2]
+    const cols = [pkGeom().R / 2]
     for (let i = 0; i < r.rows; i++) cols.push(cols[i] + (r.path[i] ? 0.5 : -0.5))
-    let seg = 0
-    function step() {
-      const t0 = performance.now(), dur = 90
-      const from = cols[seg], to = cols[seg + 1], y0 = g.yAt(seg), y1 = g.yAt(seg + 1)
-      function frame(t) {
-        const p = Math.min(1, (t - t0) / dur)
-        const x = g.xAt(from + (to - from) * p), y = y0 + (y1 - y0) * p - Math.sin(p * Math.PI) * 6
-        pkDrawBoard({ x, y })
-        if (p < 1) requestAnimationFrame(frame)
-        else if (++seg < r.rows) step()
-        else pkFinish(r)
-      }
-      requestAnimationFrame(frame)
-    }
-    step()
-  } catch (e) { $('#pk-result').textContent = e.message; pkBusy = false }
-}
-function pkFinish(r) {
-  const bk = $(`#plinko-buckets .bk[data-i="${r.index}"]`); if (bk) bk.classList.add('hit')
-  $('#pk-result').className = 'result ' + (r.net > 0 ? 'win' : 'lose')
-  $('#pk-result').textContent = `${r.mult}× — ${r.net >= 0 ? `Won +${r.net.toLocaleString()}` : `Lost ${(-r.net).toLocaleString()}`}`
-  setBal(r.balance); pkBusy = false
+    pkBalls.push({ cols, t0: performance.now(), result: r, landed: false, x: null })
+    if (!pkLoop) pkLoop = requestAnimationFrame(pkTick)
+  } catch (e) { $('#pk-result').textContent = e.message }
 }
 // ── boot ──
 if (TOKEN) api('/api/me').then(r => { setBal(r.balance); showApp() }).catch(() => localStorage.removeItem('fc_token'))

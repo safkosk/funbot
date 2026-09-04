@@ -14,6 +14,7 @@ const DEFAULT = {
   xp: {},         // discordId -> { xp, level }
   warns: {},      // discordId -> [ { mod, reason, ts } ]
   config: {},     // guildId -> { ... }
+  wagered: {},    // id -> total amount ever wagered
   stats: { giftsReceived: 0, pointsAwarded: 0 },
 }
 
@@ -71,6 +72,17 @@ function awardTikTok(uniqueId, nickname, amount) {
   const id = canonicalForTikTok(uniqueId)
   db.stats.pointsAwarded += amount
   return addPoints(id, amount)
+}
+
+// ── wagered totals ──────────────────────────────────────────────────────────
+function recordWager(id, amount) {
+  if (!id || !amount) return
+  db.wagered[id] = (db.wagered[id] || 0) + Math.round(amount)
+  save()
+}
+function getWagered(id) { return db.wagered[id] || 0 }
+function topWagered(n = 10) {
+  return Object.entries(db.wagered).sort((a, b) => b[1] - a[1]).slice(0, n).map(([id, wagered]) => ({ id, wagered }))
 }
 
 function topBalances(n = 10) {
@@ -189,6 +201,7 @@ function raw() { return db }
 module.exports = {
   load, save, raw,
   getBalance, addPoints, setBalance, awardTikTok, topBalances,
+  recordWager, getWagered, topWagered,
   canonicalForTikTok,
   createLinkCode, tryClaimCode, tiktokForDiscord, unlink,
   addXp, getXp, topXp,

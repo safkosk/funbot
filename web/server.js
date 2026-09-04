@@ -47,7 +47,7 @@ async function api(req, res, pathname) {
   if (pathname === '/api/roulette' && req.method === 'POST') {
     const { bet, number, amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playRoulette({ type: bet, number: Number(number) }, c.amt)
     if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
@@ -56,7 +56,7 @@ async function api(req, res, pathname) {
   if (pathname === '/api/slots' && req.method === 'POST') {
     const { amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playSlots(c.amt)
     if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
@@ -65,7 +65,7 @@ async function api(req, res, pathname) {
   if (pathname === '/api/crash' && req.method === 'POST') {
     const { target, amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playCrash(Number(target), c.amt)
     if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
@@ -74,35 +74,35 @@ async function api(req, res, pathname) {
   if (pathname === '/api/coinflip' && req.method === 'POST') {
     const { side, amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playCoinflip(side, c.amt); if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
   }
   if (pathname === '/api/dice' && req.method === 'POST') {
     const { guess, amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playDice(Number(guess), c.amt); if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
   }
   if (pathname === '/api/cups' && req.method === 'POST') {
     const { pick, amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playCups(Number(pick), c.amt); if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
   }
   if (pathname === '/api/dostihy' && req.method === 'POST') {
     const { pick, amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playRace(Number(pick), c.amt); if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
   }
   if (pathname === '/api/higherlower' && req.method === 'POST') {
     const { guess, amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playHigherLower(guess, c.amt); if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
   }
@@ -110,7 +110,7 @@ async function api(req, res, pathname) {
   if (pathname === '/api/plinko' && req.method === 'POST') {
     const { rows, risk, amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const r = games.playPlinko(Number(rows) || 16, risk || 'medium', c.amt)
     if (r.payout) store.addPoints(uid, r.payout)
     return send(res, 200, { ...r, amount: c.amt, balance: store.getBalance(uid) })
@@ -124,7 +124,7 @@ async function api(req, res, pathname) {
   if (pathname === '/api/bj/start' && req.method === 'POST') {
     const { amount } = await body(req)
     const c = betCheck(uid, amount); if (c.err) return send(res, 400, { error: c.err })
-    store.addPoints(uid, -c.amt)
+    store.addPoints(uid, -c.amt); store.recordWager(uid, c.amt)
     const g = { amount: c.amt, player: [games.drawCard(), games.drawCard()], dealer: [games.drawCard(), games.drawCard()] }
     bjHands.set(req.headers['x-token'], g)
     const natural = games.isBlackjack(g.player)

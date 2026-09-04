@@ -97,6 +97,8 @@ function buildCommands() {
       .addUserOption(o => o.setName('user').setDescription('Recipient').setRequired(true))
       .addIntegerOption(o => o.setName('amount').setDescription('How much').setRequired(true).setMinValue(1)),
     new SlashCommandBuilder().setName('leaderboard').setDescription(`Top ${currency} holders`),
+    new SlashCommandBuilder().setName('topmoney').setDescription(`💰 Richest players (top balances)`),
+    new SlashCommandBuilder().setName('wagered').setDescription(`🎲 Biggest bettors (total wagered)`),
     new SlashCommandBuilder().setName('roulette').setDescription('Spin the roulette wheel — pick amount & bet with buttons')
       .addStringOption(o => o.setName('amount').setDescription('Amount, or "all" (or use buttons)'))
       .addStringOption(o => o.setName('bet').setDescription('Optional: bet directly (else use buttons)')
@@ -306,7 +308,7 @@ async function handlePlay(i) {
   const [, game, choice, amount, uid] = i.customId.split('|'); if (i.user.id !== uid) return notYours(i)
   const amt = readBet(amount, store.getBalance(uid))
   const e = betError(uid, amt); if (e) return i.reply({ content: e, ephemeral: true })
-  store.addPoints(uid, -amt)
+  store.addPoints(uid, -amt); store.recordWager(uid, amt)
   const end = (embeds) => i.editReply({ embeds, components: [againRow(game, uid)] })
   const pay = (r, label) => { if (r.payout) { store.addPoints(uid, r.payout); if (r.net > 0) announceWin(i.user.username, label, r.net, store.getBalance(uid)) } }
   const bal = () => `\nBalance: ${fmt(store.getBalance(uid))}`
@@ -352,7 +354,7 @@ async function startBlackjack(i, isButton, rawAmount) {
   const uid = i.user.id
   const amount = readBet(rawAmount, store.getBalance(uid))
   const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-  store.addPoints(uid, -amount)
+  store.addPoints(uid, -amount); store.recordWager(uid, amount)
   const g = { uid, amount, player: [games.drawCard(), games.drawCard()], dealer: [games.drawCard(), games.drawCard()] }
   if (games.isBlackjack(g.player)) {
     const win = Math.floor(amount * 2.5); store.addPoints(uid, win); announceWin(i.user.username, 'Blackjack', win - amount, store.getBalance(uid))
@@ -382,7 +384,7 @@ async function spinRoulette(i, isButton, betType, number, rawAmount) {
   const uid = i.user.id
   const amount = readBet(rawAmount, store.getBalance(uid))
   const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-  store.addPoints(uid, -amount)
+  store.addPoints(uid, -amount); store.recordWager(uid, amount)
   const r = games.playRoulette({ type: betType, number }, amount)
   const frame = n => embed('🎡 Roulette', `Bet: ${fmt(amount)} on **${betLabel(betType, number)}**\n\n➡️  ${colorDot(games.rouletteColor(n))}  **${n}**\n\n*spinning…*`)
   if (isButton) await i.update({ embeds: [frame(rnd37())], components: [] })
@@ -406,7 +408,7 @@ async function spinSlots(i, isButton, rawAmount) {
   const uid = i.user.id
   const amount = readBet(rawAmount, store.getBalance(uid))
   const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-  store.addPoints(uid, -amount)
+  store.addPoints(uid, -amount); store.recordWager(uid, amount)
   const r = games.playSlots(amount)
   const frame = reels => embed('🎰 Slots', `Bet: ${fmt(amount)}\n\n**[ ${reels.join('  |  ')} ]**\n\n*spinning…*`)
   if (isButton) await i.update({ embeds: [frame(slotSpin())], components: [] })
@@ -475,7 +477,7 @@ async function handleInteraction(i) {
         const t = i.options.getUser('user'), amount = i.options.getInteger('amount')
         if (t.bot || t.id === uid) return i.reply({ content: 'Pick another (non-bot) user.', ephemeral: true })
         if (store.getBalance(uid) < amount) return i.reply({ content: `Not enough ${C().currency}.`, ephemeral: true })
-        store.addPoints(uid, -amount); store.addPoints(t.id, amount)
+        store.addPoints(t.id, amount); store.addPoints(uid, 0 - amount)
         return i.reply({ embeds: [embed('💸 Transfer', `<@${uid}> gave ${fmt(amount)} to <@${t.id}>`)] })
       }
       case 'leaderboard': {
@@ -483,6 +485,22 @@ async function handleInteraction(i) {
         if (!top.length) return i.reply('No balances yet.')
         const lines = top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `**${idx+1}.**`} ${r.id.startsWith('tt:') ? `🎵 ${store.nameFor(r.id.slice(3))} (unlinked)` : `<@${r.id}>`} — ${fmt(r.points)}`)
         return i.reply({ embeds: [embed(`🏆 ${C().currency} Leaderboard`, lines.join('\n'))] })
+      }
+      case 'topmoney': {
+        const top = store.topBalances(10)
+        if (!top.length) return i.reply('No balances yet.')
+        const nm = r => r.id.startsWith('tt:') ? `🎵 ${store.nameFor(r.id.slice(3))}` : `<@${r.id}>`
+        const total = top.reduce((a, r) => a + r.points, 0)
+        const lines = top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `\`#${idx+1}\``} ${nm(r)} — ${fmt(r.points)}`)
+        return i.reply({ embeds: [new EmbedBuilder().setColor(0xffd54a).setTitle('💰 Richest Players').setDescription(lines.join('\n')).setFooter({ text: `Top 10 hold ${total.toLocaleString()} ${C().currency}` }).setTimestamp()] })
+      }
+      case 'wagered': {
+        const top = store.topWagered(10)
+        if (!top.length) return i.reply('Nobody has placed a bet yet.')
+        const nm = r => r.id.startsWith('tt:') ? `🎵 ${store.nameFor(r.id.slice(3))}` : `<@${r.id}>`
+        const total = top.reduce((a, r) => a + r.wagered, 0)
+        const lines = top.map((r, idx) => `${['🥇','🥈','🥉'][idx] || `\`#${idx+1}\``} ${nm(r)} — ${C().cur} **${r.wagered.toLocaleString()}**`)
+        return i.reply({ embeds: [new EmbedBuilder().setColor(0x7c5cff).setTitle('🎲 Biggest Bettors').setDescription(lines.join('\n')).setFooter({ text: `Total wagered by top 10: ${total.toLocaleString()}` }).setTimestamp()] })
       }
       case 'roulette': {
         const rawAmount = i.options.getString('amount'), bet = i.options.getString('bet'), number = i.options.getInteger('number')
@@ -499,7 +517,7 @@ async function handleInteraction(i) {
       case 'coinflip': {
         const side = i.options.getString('side'), amount = readBet(i.options.getString('amount'), store.getBalance(uid))
         const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-        store.addPoints(uid, -amount)
+        store.addPoints(uid, -amount); store.recordWager(uid, amount)
         const r = games.playCoinflip(side, amount)
         if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Coinflip', r.net, store.getBalance(uid)) }
         return i.reply({ embeds: [embed('🪙 Coinflip', `🪙 ${r.result[0].toUpperCase()+r.result.slice(1)}\n\n${r.win ? `🎉 **Won!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
@@ -507,7 +525,7 @@ async function handleInteraction(i) {
       case 'dice': {
         const guess = i.options.getInteger('guess'), amount = readBet(i.options.getString('amount'), store.getBalance(uid))
         const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-        store.addPoints(uid, -amount)
+        store.addPoints(uid, -amount); store.recordWager(uid, amount)
         const r = games.playDice(guess, amount)
         if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Dice', r.net, store.getBalance(uid)) }
         return i.reply({ embeds: [embed('🎲 Dice', `Guessed **${guess}**, rolled **${r.roll}**\n\n${r.win ? `🎉 **Won!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
@@ -520,7 +538,7 @@ async function handleInteraction(i) {
       case 'crash': {
         const target = i.options.getNumber('target'), amount = readBet(i.options.getString('amount'), store.getBalance(uid))
         const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-        store.addPoints(uid, -amount)
+        store.addPoints(uid, -amount); store.recordWager(uid, amount)
         const r = games.playCrash(target, amount)
         if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Crash', r.net, store.getBalance(uid)) }
         return i.reply({ embeds: [embed('🚀 Crash', `Cash-out target: **${target.toFixed(2)}x**\nCrashed at: **${r.crash.toFixed(2)}x** 💥\n\n${r.win ? `🎉 **Cashed out!** +${fmt(r.net)}` : `💥 Crashed first — lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
@@ -528,7 +546,7 @@ async function handleInteraction(i) {
       case 'cups': {
         const pick = i.options.getInteger('cup') - 1, amount = readBet(i.options.getString('amount'), store.getBalance(uid))
         const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-        store.addPoints(uid, -amount)
+        store.addPoints(uid, -amount); store.recordWager(uid, amount)
         const r = games.playCups(pick, amount)
         if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Cups', r.net, store.getBalance(uid)) }
         const row = [0,1,2].map(x => x === r.ball ? '🏀' : '🥤').join('  ')
@@ -537,7 +555,7 @@ async function handleInteraction(i) {
       case 'dostihy': {
         const pick = i.options.getInteger('horse') - 1, amount = readBet(i.options.getString('amount'), store.getBalance(uid))
         const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-        store.addPoints(uid, -amount)
+        store.addPoints(uid, -amount); store.recordWager(uid, amount)
         const r = games.playRace(pick, amount)
         if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Dostihy', r.net, store.getBalance(uid)) }
         const board = r.order.map((h, pos) => `${['🥇','🥈','🥉','🏁'][pos]} ${r.horses[h]}${h === pick ? ' ⬅️ you' : ''}`).join('\n')
@@ -546,7 +564,7 @@ async function handleInteraction(i) {
       case 'higherlower': {
         const guess = i.options.getString('guess'), amount = readBet(i.options.getString('amount'), store.getBalance(uid))
         const e = betError(uid, amount); if (e) return i.reply({ content: e, ephemeral: true })
-        store.addPoints(uid, -amount)
+        store.addPoints(uid, -amount); store.recordWager(uid, amount)
         const r = games.playHigherLower(guess, amount)
         if (r.payout) { store.addPoints(uid, r.payout); announceWin(i.user.username, 'Higher/Lower', r.net, store.getBalance(uid)) }
         return i.reply({ embeds: [embed('🔼 Higher / Lower', `First card: **${r.a}**\nYou guessed **${guess}**\nNext card: **${r.b}**\n\n${r.win ? `🎉 **Correct!** +${fmt(r.net)}` : `💥 Lost ${fmt(amount)}`}\nBalance: ${fmt(store.getBalance(uid))}`, r.win ? 0x2ecc71 : 0xe74c3c)] })
